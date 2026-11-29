@@ -19,13 +19,20 @@ next(module.parameters()).
 
 from __future__ import annotations
 
+import asyncio
 import math
 import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from pathlib import Path
 
+import numpy as np
 import torch
 from moshi.modules.streaming import StreamingContainer, StreamingModule
+
+from plexrestore.bundle import ModelBundle
+from plexrestore.script import Fact, Script, Turn
+from plexrestore.wav import write_wav
 
 AUDIO_CARD = 2048
 TEXT_VOCAB = 64
@@ -176,10 +183,18 @@ class _FakeLMGenState:
 class FakeLMGen(StreamingModule[_FakeLMGenState]):
     """LMGen stand-in whose output depends on its memory and on the global RNG."""
 
-    def __init__(self, capacity: int = 64, voice_prompt_s: float = 2.0) -> None:
+    def __init__(
+        self,
+        capacity: int = 64,
+        voice_prompt_s: float = 2.0,
+        max_pinned_frames: int | None = None,
+        prefill_delay_s: float = 0.0,
+    ) -> None:
         super().__init__()
         self.lm_model = _FakeLMModel(capacity)
         self.voice_prompt_s = voice_prompt_s
+        self.max_pinned_frames = max_pinned_frames
+        self.prefill_delay_s = prefill_delay_s  # lets tests drop the client mid-prefill
         self.voice_prompt: str | None = None
         self.text_prompt_tokens: list[int] | None = None
         self.system_prompt_frames = 0
@@ -194,6 +209,9 @@ class FakeLMGen(StreamingModule[_FakeLMGenState]):
         return self._streaming_state
 
     def load_voice_prompt(self, path: str) -> None:
+        self.voice_prompt = path
+
+    def load_voice_prompt_embeddings(self, path: str) -> None:
         self.voice_prompt = path
 
     def prompt_frames(self) -> int:
@@ -227,9 +245,13 @@ class FakeLMGen(StreamingModule[_FakeLMGenState]):
         is_alive: Callable[[], Awaitable[bool]] | None = None,
     ) -> None:
         """Like LMGen with prefill_system_prompt=True: one liveness check, then the whole
-        prompt (voice, silence, text, silence) goes into memory without using the RNG."""
+        prompt (voice, silence, text, silence) goes into memory without using the RNG.
+        Like pin_system_prompt=True, a prompt over max_pinned_frames raises ValueError
+        after it was written."""
         if is_alive is not None and not await is_alive():
             return
+        if self.prefill_delay_s:
+            await asyncio.sleep(self.prefill_delay_s)
         voice = zlib.crc32((self.voice_prompt or "").encode())
         rows = [(voice + i) % 64 for i in range(round(12.5 * self.voice_prompt_s))]
         rows += [0] * SILENCE_FRAMES[0]
@@ -239,6 +261,11 @@ class FakeLMGen(StreamingModule[_FakeLMGenState]):
             self.lm_model.attn.write(torch.full((FEATURES,), value, dtype=torch.bfloat16))
         self._state().offset += len(rows)
         self.system_prompt_frames = len(rows)
+        if self.max_pinned_frames is not None and len(rows) > self.max_pinned_frames:
+            raise ValueError(  # same wording as PersonaPlex's PinnedRingKVCache.pin
+                f"Cannot pin {len(rows)} frames: at most {self.max_pinned_frames} can be pinned "
+                "(raise max_pinned / --max-pinned-frames)."
+            )
 
 
 class FakeTokenizer:
@@ -257,3 +284,40 @@ class FakeTokenizer:
 
     def id_to_piece(self, token: int) -> str:
         return "▁" + self._pieces.get(token, f"<{token}>")
+
+
+def make_fake_bundle(**lm_kwargs) -> ModelBundle:
+    """Two FakeMimi codecs, a FakeLMGen (kwargs go to it) and a FakeTokenizer, streaming."""
+    mimi, other, lm = FakeMimi(), FakeMimi(), FakeLMGen(**lm_kwargs)
+    for module in (mimi, other, lm):
+        module.streaming_forever(1)
+    return ModelBundle(mimi, other, lm, FakeTokenizer(), torch.device("cpu"), mimi.frame_size)
+
+
+def make_test_script(tmp_path: Path) -> Script:
+    """Six turns: 1 s of tone then a 1 s reply window each, so boundaries at 2, 4, ... s.
+    The audio is written to tmp_path/script.wav (24 kHz)."""
+    sample_rate = 24000
+    turns, audio = [], []
+    for k in range(6):
+        t = np.arange(sample_rate) / sample_rate
+        audio += [0.3 * np.sin(2 * np.pi * (200 + 40 * k) * t), np.zeros(sample_rate)]
+        turns.append(Turn(f"Line {k}?", 1.0, start_s=2.0 * k, end_s=2.0 * k + 1))
+    path = tmp_path / "script.wav"
+    write_wav(path, np.concatenate(audio), sample_rate)
+    probe = tmp_path / "script.probe.wav"  # 1 s of a distinct tone, then a 1 s reply window
+    t = np.arange(sample_rate) / sample_rate
+    write_wav(probe, np.concatenate([0.3 * np.sin(2 * np.pi * 520 * t), np.zeros(sample_rate)]), sample_rate)
+    return Script(
+        role_prompt="You interview backend engineers.",
+        voice_prompt="NATF2.pt",
+        user_voice="test",
+        turns=turns,
+        facts=[Fact("name", ["Arjun"], 0), Fact("notice period", ["45 days"], 1)],
+        probe_turns=[3],
+        audio_path=path,
+        probe_text="What do you know about me?",
+        probe_reply_window_s=1.0,
+        probe_audio_path=probe,
+        probe_end_s=1.0,
+    )
