@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from fakes import FakeLMGen, FakeMimi
-from plexrestore.snapshot import SnapshotMismatch, capture, restore, snapshot_files
+from plexrestore.snapshot import SnapshotMismatch, capture, load_snapshot, restore, snapshot_files
 
 TIERS = ["gpu", "cpu", "disk"]
 
@@ -109,17 +109,62 @@ def test_restore_snapshot_taken_with_empty_field(tmp_path: Path):
     assert _same([x for x in a if x is not None], [y for y in b if y is not None])
 
 
+def _cache_key() -> str:
+    return "lm_model.attn.kv_cache.cache"
+
+
 @pytest.mark.parametrize("tier", TIERS)
-def test_nbytes_matches_tensors(tier: str, tmp_path: Path):
-    modules = _modules()
-    _run(modules, 0, 5)
+def test_nbytes_counts_only_filled_cache_slots(tier: str, tmp_path: Path):
+    modules = _modules()  # capacity 64, 16 features, bf16
+    _run(modules, 0, 5)  # 5 frames written
     snap, _ = _capture(modules, tier, tmp_path)
-    expected = sum(
+    full = sum(
         t.numel() * t.element_size()
         for module in modules.values()
         for t in _state_tensors(module).values()
     )
-    assert snap.nbytes == expected
+    assert snap.full_nbytes == full
+    assert snap.nbytes == full - 64 * 16 * 2 + 5 * 16 * 2
+
+
+def test_capture_saves_only_filled_slots(tmp_path: Path):
+    modules = _modules()
+    _run(modules, 0, 5)
+    snap, _ = _capture(modules, "gpu", tmp_path)
+    assert snap.parts["lm_gen"][_cache_key()].shape == (1, 5, 16)
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_wrapped_ring_is_saved_whole_and_roundtrips(tier: str, tmp_path: Path):
+    torch.manual_seed(0)
+    modules = _modules(capacity=8)
+    _run(modules, 0, 12)  # more frames than slots: the ring has wrapped
+    snap, _ = _capture(modules, tier, tmp_path)
+    assert snap.nbytes == snap.full_nbytes
+    a = _run(modules, 12, 10)
+    restore(modules, snap)
+    assert _same(a, _run(modules, 12, 10))
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_fp8_snapshot_halves_cache_and_restores_close(tier: str, tmp_path: Path):
+    torch.manual_seed(0)
+    modules = _modules()
+    _run(modules, 0, 30)
+    cache = modules["lm_gen"].lm_model.attn._streaming_state.kv_cache.cache
+    expected = cache[:, :30].float().clone()
+    exact, _ = _capture(modules, tier, tmp_path, name="exact")
+    small, _ = capture(modules, tier, fingerprint="fp", disk_dir=tmp_path, name="small", fp8=True)
+    assert small.fp8 and not exact.fp8
+    # bf16 -> fp8 saves one byte per value; the fake has one head, so one 4-byte scale
+    assert exact.nbytes - small.nbytes == 30 * 16 - 4
+    _run(modules, 30, 5)
+
+    restore(modules, small)
+
+    got = modules["lm_gen"].lm_model.attn._streaming_state.kv_cache.cache[:, :30].float()
+    assert torch.allclose(got, expected, rtol=0.07, atol=0.05)
+    assert modules["lm_gen"].frames_seen() == 30  # everything else is exact
 
 
 def test_disk_tier_writes_files(tmp_path: Path):
@@ -129,7 +174,8 @@ def test_disk_tier_writes_files(tmp_path: Path):
 
     written = sorted(p.name for p in tmp_path.iterdir())
     expected = sorted(
-        f"sess-1.{key}.{ext}" for key in modules for ext in ("safetensors", "json")
+        [f"sess-1.{key}.{ext}" for key in modules for ext in ("safetensors", "json")]
+        + ["sess-1.manifest.json", "sess-1.extra.safetensors"]
     )
     assert written == expected
     assert sorted(p.name for p in snapshot_files(snap)) == expected
@@ -165,3 +211,69 @@ def test_restore_other_module_set_raises(tmp_path: Path):
     snap, _ = _capture(modules, "gpu", tmp_path)
     with pytest.raises(SnapshotMismatch):
         restore({"lm_gen": modules["lm_gen"]}, snap)
+
+
+@pytest.mark.parametrize("fp8", [False, True])
+def test_load_snapshot_restores_like_the_original(fp8: bool, tmp_path: Path):
+    """A new process has only the files: load_snapshot rebuilds the Snapshot (RNG, trimmed
+    slots, fp8 scales) and restoring it matches restoring the in-memory one."""
+    torch.manual_seed(0)
+    modules = _modules()
+    _run(modules, 0, 12)
+    snap, _ = capture(modules, "disk", fingerprint="fp", disk_dir=tmp_path, name="s1", fp8=fp8,
+                      info={"frames_seen": 12, "saved_at": 1.5})
+    restore(modules, snap)
+    a = _run(modules, 12, 15)
+
+    cold = load_snapshot(tmp_path / "s1")
+    torch.manual_seed(99)  # a new process starts with other RNG state
+    fresh = _modules()
+    restore(fresh, cold)
+    b = _run(fresh, 12, 15)
+
+    assert _same(a, b)
+    assert (cold.fingerprint, cold.fp8, cold.nbytes, cold.full_nbytes) == (
+        snap.fingerprint, snap.fp8, snap.nbytes, snap.full_nbytes)
+    assert cold.info == {"frames_seen": 12, "saved_at": 1.5}
+    assert cold.tier == "disk" and cold.parts is None
+
+
+def test_load_snapshot_missing_raises(tmp_path: Path):
+    with pytest.raises(FileNotFoundError):
+        load_snapshot(tmp_path / "nope")
+
+
+def test_failed_resave_leaves_no_restorable_snapshot(tmp_path: Path, monkeypatch):
+    """Saving the same name again rewrites the files under the old manifest; if that save
+    fails halfway, the half-new files must not load as a valid snapshot."""
+    import plexrestore.snapshot as snapshot_module
+
+    modules = _modules()
+    _run(modules, 0, 5)
+    capture(modules, "disk", fingerprint="fp", disk_dir=tmp_path, name="s1")
+    _run(modules, 5, 5)
+    real_save = snapshot_module.save_file
+    calls = []
+
+    def failing_save(tensors, path):
+        calls.append(path)
+        if len(calls) == 2:
+            raise OSError("disk full")
+        real_save(tensors, path)
+
+    monkeypatch.setattr(snapshot_module, "save_file", failing_save)
+    with pytest.raises(OSError):
+        capture(modules, "disk", fingerprint="fp", disk_dir=tmp_path, name="s1")
+    with pytest.raises(FileNotFoundError):
+        load_snapshot(tmp_path / "s1")
+
+
+@pytest.mark.parametrize("tier", TIERS)
+def test_fp8_capture_with_empty_ring(tier: str, tmp_path: Path):
+    """Right after a reset no ring slot is filled (a client that drops before one frame):
+    the fp8 save must not crash, and restoring it gives the empty state back."""
+    modules = _modules()
+    snap, _ = capture(modules, tier, fingerprint="fp", disk_dir=tmp_path, name="e", fp8=True)
+    _run(modules, 0, 5)
+    restore(modules, snap)
+    assert modules["lm_gen"].frames_seen() == 0

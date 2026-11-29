@@ -69,7 +69,8 @@ def test_evicted_disk_files_deleted(tmp_path: Path):
     store.put("b", _entry("disk", tmp_path, name="b"))
 
     assert not any(p.exists() for p in snapshot_files(old.snapshot))
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["b.lm_gen.json", "b.lm_gen.safetensors"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "b.extra.safetensors", "b.lm_gen.json", "b.lm_gen.safetensors", "b.manifest.json"]
 
 
 def test_expired_disk_files_deleted(tmp_path: Path):
