@@ -18,6 +18,13 @@ dev = [
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
 ]
+modal = [
+    "modal>=1.0",
+]
+
+[project.scripts]
+plexrestore-exp = "plexrestore.experiment:main"
+plexrestore-server = "plexrestore.cli:main"
 
 [build-system]
 requires = ["hatchling"]

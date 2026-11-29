@@ -1,0 +1,13 @@
+# Restore into a new server process (Task 12): the server is restarted during the gap and
+# the session comes back only through its disk snapshot. Compared with restore-disk in the
+# same process. 2 modes x 2 points x 5 seeds = 20 runs; each newproc run reloads the model
+# (a few minutes), so about 1 to 1.5 A100 hours.
+name: newproc
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3, 4, 5]
+disconnect_at_s: [60, 200]
+gap_s: 5
+modes: [restore-disk, restore-disk-newproc]
+# Modal A100 40GB GPU price, ~$2.10/h (Nov 2026 pricing page; check before reporting).
+gpu_usd_per_s: 0.000583

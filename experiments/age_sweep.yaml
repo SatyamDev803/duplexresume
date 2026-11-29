@@ -1,0 +1,14 @@
+# Recall against fact age (Task 11): disconnect at six points, play the same recall probe
+# right after each one, and end the run after its reply window. 4 modes x 6 points x 5
+# seeds = 120 runs at pace 1, about 6 A100 hours. The crossover where re-sent text starts
+# to beat restored state should sit near (2048 - pinned prompt frames) / 12.5 s.
+name: age_sweep
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3, 4, 5]
+disconnect_at_s: [60, 120, 150, 180, 200, 240]
+gap_s: 5
+modes: [none, fresh, text, restore-gpu]
+probe: true
+# Modal A100 40GB GPU price, ~$2.10/h (Nov 2026 pricing page; check before reporting).
+gpu_usd_per_s: 0.000583

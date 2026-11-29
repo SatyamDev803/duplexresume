@@ -1,0 +1,12 @@
+# Main experiment: 7 modes x 2 disconnect points x 5 seeds = 70 runs (about 6 to 7 GPU
+# hours at pace 1 on a Modal A100 40GB). restore-cpu-fp8 stores the KV caches as float8
+# (half the bytes, lossy) to see whether recall survives. The script is the rendered, timed one (Task 7).
+name: main
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3, 4, 5]
+disconnect_at_s: [60, 200]
+gap_s: 5
+modes: [none, fresh, text, restore-gpu, restore-cpu, restore-disk, restore-cpu-fp8]
+# Modal A100 40GB GPU price, ~$2.10/h (Nov 2026 pricing page; check before reporting).
+gpu_usd_per_s: 0.000583

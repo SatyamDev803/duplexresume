@@ -1,0 +1,11 @@
+# Cap sweep: how much re-sent text fits under the pinned-prompt cap, and what a larger cap
+# costs in step time. One Modal call per cap (512, 768, 1024): the server starts with
+# --max-pinned-frames <cap> and the runner gets --max-pinned-frames <cap> too, which
+# names the results "cap_sweep-<cap>". 2 modes x 1 point x 3 seeds = 6 runs per cap.
+name: cap_sweep
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3]
+disconnect_at_s: [200]
+gap_s: 5
+modes: [none, text]
