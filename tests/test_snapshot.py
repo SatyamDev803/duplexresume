@@ -136,7 +136,7 @@ def test_disk_tier_writes_files(tmp_path: Path):
     assert snap.parts is None
 
 
-@pytest.mark.parametrize("name", ["../x", "a/b", "", "x" * 65])
+@pytest.mark.parametrize("name", ["../x", "a/b", "", "x" * 65, "abc\n"])
 def test_disk_tier_rejects_unsafe_name(name: str, tmp_path: Path):
     modules = _modules()
     with pytest.raises(ValueError):

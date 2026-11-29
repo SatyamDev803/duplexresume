@@ -29,7 +29,7 @@ from safetensors.torch import save_file
 
 Tier = Literal["gpu", "cpu", "disk"]
 TIERS: tuple[Tier, ...] = ("gpu", "cpu", "disk")
-_SAFE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class SnapshotMismatch(Exception):
@@ -66,7 +66,7 @@ def capture(
     if tier not in TIERS:
         raise ValueError(f"unknown tier: {tier!r}")
     name = uuid.uuid4().hex if name is None else name
-    if not _SAFE_NAME.match(name):
+    if not _SAFE_NAME.fullmatch(name):  # match() with $ would accept a trailing newline
         raise ValueError(f"unsafe snapshot name: {name!r}")
     if tier == "disk" and disk_dir is None:
         raise ValueError("the disk tier needs disk_dir")
