@@ -115,11 +115,25 @@ uv run plexrestore-exp summarize ./results-modal/results/main
 - **The last ~2 Opus frames** before a disconnect are not flushed; they fall in a silent
   reply window.
 - **One session at a time**, as in PersonaPlex; no batching.
+- **Past the training length.** PersonaPlex was trained on sequences of at most 2048
+  frames (163.84 s; paper, Section 4). Disconnect points after that (180, 200 and 240 s)
+  also test the model beyond what it was trained on, so a late drop in recall can come
+  from length alone. Each mode is therefore compared with the `none` control (same
+  conversation, no disconnect) at the same point, not on its own.
+- **A voice the model has not heard.** The scripted user is rendered with Kokoro. The
+  released checkpoint was trained on Chatterbox-generated and Fisher speech, so the user
+  voice is out of distribution; this affects every mode alike.
 
 ## Related work (to read and verify before citing)
 
 - PersonaPlex (Roy et al., 2026, arXiv 2602.06053) and Moshi (Défossez et al., 2024, arXiv
-  2410.00037): the model and its pinned-prompt plus sliding-window memory.
+  2410.00037): the model and its pinned-prompt plus sliding-window memory. The paper
+  reports strong recall of details given in the text prompt (Service-Duplex-Bench), which
+  is why the `text` mode is a serious baseline here.
+- Full-Duplex-Bench (Lin et al., 2025, arXiv 2503.04721) and PersonaPlex's
+  Service-Duplex-Bench evaluate turn-taking, interruptions, naturalness and role
+  adherence within one session. Neither measures what a model remembers across a
+  dropped connection, which is what this project measures.
 - Work on bounding the KV cache of real-time speech models with sink tokens, and on memory
   across sessions, found in the November 2026 literature search (Metronome, arXiv
   2607.02640; PERSIST, arXiv 2610.07725). Citations still to check.
