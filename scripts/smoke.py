@@ -1,4 +1,4 @@
-"""GPU smoke test on the real PersonaPlex model (Task 9; run on Modal, not the Mac).
+"""GPU smoke test on the real PersonaPlex model (run on a GPU, e.g. through Modal).
 
 For each tier (gpu, cpu, disk, and cpu with an fp8 snapshot): reset, system prompt,
 step N frames of audio, capture, step M more frames -> tokens A; restore, step the same

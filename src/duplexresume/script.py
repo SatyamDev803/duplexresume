@@ -1,6 +1,6 @@
 """The fixed interview the scripted client plays: turns, facts and recall probes.
 
-Turn times (`start_s`, `end_s`) are filled in when the user's voice is rendered (Task 7);
+Turn times (`start_s`, `end_s`) are filled in when the user's voice is rendered;
 a turn's reply window is the silence after it, when the interviewer (the model) talks.
 """
 

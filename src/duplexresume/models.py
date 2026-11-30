@@ -5,7 +5,7 @@ Mirrors the loading in PersonaPlex's moshi/server.py main() and ServerState at c
 tokenizer from the Hugging Face repo, two Mimi codecs, LMGen with the system prompt
 prefilled and pinned, then a short warmup that also captures the CUDA graphs.
 
-The repo is gated (NVIDIA Open Model License): HF_TOKEN must be set by the owner.
+The repo is gated (NVIDIA Open Model License): HF_TOKEN must be set.
 """
 
 from __future__ import annotations

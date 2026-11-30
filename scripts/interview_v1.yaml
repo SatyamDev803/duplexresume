@@ -4,7 +4,7 @@
 # Five facts are stated in the first four turns (about the first 40 s). Turns 5 and 14
 # are recall probes, placed right after the estimated ~60 s and ~200 s boundaries
 # (estimates at ~2.7 spoken words per second). The real times come from rendering the
-# voice (Task 7); check that each probe still follows its disconnect boundary then.
+# voice; check that each probe still follows its disconnect boundary then.
 
 role_prompt: >-
   You are Priya, a friendly technical interviewer at Northwind Robotics. You are
