@@ -5,8 +5,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from plexrestore.script import Script, facts_summary, load_script, turn_at
-from plexrestore.wav import read_wav, write_wav
+from duplexresume.script import Script, facts_summary, load_script, turn_at
+from duplexresume.wav import read_wav, write_wav
 
 REPO = Path(__file__).resolve().parents[1]
 

@@ -15,8 +15,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from plexrestore.script import load_script, save_script, turn_at
-from plexrestore.tts import KokoroSynth, render_script
+from duplexresume.script import load_script, save_script, turn_at
+from duplexresume.tts import KokoroSynth, render_script
 
 DISCONNECT_POINTS_S = (60.0, 200.0)
 AGE_SWEEP_POINTS_S = (60.0, 120.0, 150.0, 180.0, 200.0, 240.0)  # experiments/age_sweep.yaml

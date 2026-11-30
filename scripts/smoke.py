@@ -23,12 +23,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from plexrestore.experiment import env_info
-from plexrestore.models import DEFAULT_REPO, load_bundle, voice_prompt_dir
-from plexrestore.prompt import wrap_with_system_tags
-from plexrestore.server import seed_all
-from plexrestore.snapshot import capture, restore
-from plexrestore.wav import read_wav
+from duplexresume.experiment import env_info
+from duplexresume.models import DEFAULT_REPO, load_bundle, voice_prompt_dir
+from duplexresume.prompt import wrap_with_system_tags
+from duplexresume.server import seed_all
+from duplexresume.snapshot import capture, restore
+from duplexresume.wav import read_wav
 
 ROLE = (
     "You are Priya, a friendly technical interviewer at Northwind Robotics. You are "

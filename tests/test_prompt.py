@@ -3,7 +3,7 @@
 import pytest
 
 from fakes import FakeTokenizer
-from plexrestore.prompt import (
+from duplexresume.prompt import (
     PromptTooLong,
     build_resume_prompt,
     check_budget,

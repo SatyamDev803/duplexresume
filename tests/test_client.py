@@ -13,12 +13,12 @@ import pytest
 from aiohttp.test_utils import TestServer
 
 from fakes import make_fake_bundle, make_test_script
-from plexrestore.bundle import ModelBundle
-from plexrestore.client import DisconnectPlan, run_id, run_session, snapshot_params
-from plexrestore.script import Script
-from plexrestore.server import SessionServer
-from plexrestore.session_store import SessionStore
-from plexrestore.wav import read_wav
+from duplexresume.bundle import ModelBundle
+from duplexresume.client import DisconnectPlan, run_id, run_session, snapshot_params
+from duplexresume.script import Script
+from duplexresume.server import SessionServer
+from duplexresume.session_store import SessionStore
+from duplexresume.wav import read_wav
 
 SR = 24000
 

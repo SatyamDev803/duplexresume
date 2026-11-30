@@ -19,9 +19,9 @@ import aiohttp
 import numpy as np
 import sphn
 
-from plexrestore.prompt import build_resume_prompt, extract_questions
-from plexrestore.script import Script, facts_summary, turn_at
-from plexrestore.wav import read_wav, write_wav
+from duplexresume.prompt import build_resume_prompt, extract_questions
+from duplexresume.script import Script, facts_summary, turn_at
+from duplexresume.wav import read_wav, write_wav
 
 Mode = Literal[
     "none", "fresh", "text", "restore-gpu", "restore-cpu", "restore-disk", "restore-cpu-fp8",

@@ -1,6 +1,6 @@
-"""`plexrestore-server`: the session-restore server on the real PersonaPlex model (GPU).
+"""`duplexresume-server`: the session-restore server on the real PersonaPlex model (GPU).
 
-    plexrestore-server --port 8998 --max-pinned-frames 512 \
+    duplexresume-server --port 8998 --max-pinned-frames 512 \
         --snapshot-dir /tmp/snapshots --metrics-log logs/server.jsonl
 """
 
@@ -14,13 +14,13 @@ from pathlib import Path
 import torch
 from aiohttp import web
 
-from plexrestore.models import DEFAULT_REPO, load_bundle, voice_prompt_dir
-from plexrestore.server import SessionServer, seed_all
-from plexrestore.session_store import SessionStore
+from duplexresume.models import DEFAULT_REPO, load_bundle, voice_prompt_dir
+from duplexresume.server import SessionServer, seed_all
+from duplexresume.session_store import SessionStore
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="plexrestore-server")
+    parser = argparse.ArgumentParser(prog="duplexresume-server")
     parser.add_argument("--host", default="localhost", help="localhost: server and client share one container")
     parser.add_argument("--port", type=int, default=8998)
     parser.add_argument("--max-pinned-frames", type=int, default=512)

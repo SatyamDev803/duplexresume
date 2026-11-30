@@ -1,4 +1,4 @@
-# plex-restore
+# duplexresume
 
 Keep a full-duplex voice session alive across a dropped connection, and measure what that
 costs and buys.
@@ -32,19 +32,19 @@ TBD after the December runs. Every number will state the GPU, versions and setti
 
 ## How it works
 
-- `src/plexrestore/server.py`: an aiohttp server based on PersonaPlex's own chat handler
+- `src/duplexresume/server.py`: an aiohttp server based on PersonaPlex's own chat handler
   (same wire protocol: `0x00` handshake, `0x01` Opus audio, `0x02` text), plus session IDs,
   a `0x03` JSON event channel, and a save of the model's streaming state when a client
   disconnects. One session at a time, as in PersonaPlex.
-- `src/plexrestore/snapshot.py`: capture and restore through PersonaPlex's own
+- `src/duplexresume/snapshot.py`: capture and restore through PersonaPlex's own
   streaming-state API. Restore copies *into* the existing tensors, because CUDA graphs
   captured those exact buffers. Only the filled slots of each ring KV cache are saved
   before the ring wraps; the CPU tier uses pinned memory and non-blocking copies.
-- `src/plexrestore/client.py`: plays a fixed interview (`scripts/interview_v1.yaml`, a
+- `src/duplexresume/client.py`: plays a fixed interview (`scripts/interview_v1.yaml`, a
   fictional candidate) in real time, drops the connection at a turn boundary, waits, and
   reconnects in one of the modes above. The model's clock is paused during the gap: no
   audio is sent, so the model takes no steps.
-- `src/plexrestore/experiment.py`: runs the matrix and writes each run as soon as it ends,
+- `src/duplexresume/experiment.py`: runs the matrix and writes each run as soon as it ends,
   so a preempted cloud run resumes where it stopped.
 - `modal_app.py`: runs the server and the client in one Modal container over localhost.
 
@@ -95,8 +95,8 @@ modal run modal_app.py::experiment     # the main experiment (resumes if preempt
 modal run modal_app.py::experiment --config experiments/age_sweep.yaml
 modal run modal_app.py::experiment --config experiments/newproc.yaml
 modal run modal_app.py::sweep          # the cap sweep, one call per cap
-modal volume get plexrestore-data results ./results-modal
-uv run plexrestore-exp summarize ./results-modal/results/main
+modal volume get duplexresume-data results ./results-modal
+uv run duplexresume-exp summarize ./results-modal/results/main
 ```
 
 ## Limits

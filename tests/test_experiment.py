@@ -10,10 +10,10 @@ import pytest
 import yaml
 from aiohttp.test_utils import TestServer
 
-import plexrestore.experiment as experiment
+import duplexresume.experiment as experiment
 from fakes import make_fake_bundle, make_test_script
-from plexrestore.client import RunRecord
-from plexrestore.experiment import (
+from duplexresume.client import RunRecord
+from duplexresume.experiment import (
     saved_since,
     ServerUnavailable,
     ConfigMismatch,
@@ -24,9 +24,9 @@ from plexrestore.experiment import (
     score_run,
     summarize,
 )
-from plexrestore.script import save_script
-from plexrestore.server import SessionServer
-from plexrestore.session_store import SessionStore
+from duplexresume.script import save_script
+from duplexresume.server import SessionServer
+from duplexresume.session_store import SessionStore
 
 
 def _config(tmp_path: Path, **overrides) -> MatrixConfig:

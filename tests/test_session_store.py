@@ -6,8 +6,8 @@ import pytest
 import torch
 
 from fakes import FakeLMGen
-from plexrestore.session_store import SessionEntry, SessionStore, valid_session_id
-from plexrestore.snapshot import capture, snapshot_files
+from duplexresume.session_store import SessionEntry, SessionStore, valid_session_id
+from duplexresume.snapshot import capture, snapshot_files
 
 
 class FakeClock:

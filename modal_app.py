@@ -15,7 +15,7 @@ Runs:
     modal run modal_app.py::sweep                 # Jan: one cap_sweep call per cap
     modal run modal_app.py::experiment --config experiments/age_sweep.yaml   # Dec
     modal run modal_app.py::experiment --config experiments/newproc.yaml     # Jan
-    modal volume get plexrestore-data results ./results-modal   # pull results to the Mac
+    modal volume get duplexresume-data results ./results-modal   # pull results to the Mac
 """
 
 from __future__ import annotations
@@ -25,12 +25,12 @@ from pathlib import Path
 
 import modal
 
-APP_NAME = "plexrestore"
+APP_NAME = "duplexresume"
 GPU = "A100-40GB"
 SECRET_NAME = "huggingface-secret"  # holds HF_TOKEN; created by the owner
-VOLUME_NAME = "plexrestore-data"
+VOLUME_NAME = "duplexresume-data"
 DATA = "/data"
-ROOT = "/root/plexrestore"
+ROOT = "/root/duplexresume"
 PORT = 8998
 LOCAL = Path(__file__).parent
 
@@ -56,7 +56,7 @@ common = {
 
 
 def _start_server(max_pinned_frames: int, metrics_log: str):
-    """plexrestore-server on localhost in this container; returns once it accepts
+    """duplexresume-server on localhost in this container; returns once it accepts
     connections (the first call also downloads ~17 GB of weights into the Volume)."""
     import socket
     import subprocess
@@ -64,7 +64,7 @@ def _start_server(max_pinned_frames: int, metrics_log: str):
 
     proc = subprocess.Popen(
         [
-            sys.executable, "-m", "plexrestore.cli",
+            sys.executable, "-m", "duplexresume.cli",
             "--host", "localhost", "--port", str(PORT),
             "--max-pinned-frames", str(max_pinned_frames),
             "--snapshot-dir", "/tmp/snapshots",  # container-local disk, not the network Volume
@@ -88,7 +88,7 @@ def _start_server(max_pinned_frames: int, metrics_log: str):
 def _run_matrix(cfg, results_dir: str) -> str:
     import asyncio
 
-    from plexrestore.experiment import run_matrix, saved_since, summarize
+    from duplexresume.experiment import run_matrix, saved_since, summarize
 
     metrics_log = f"{results_dir}/server.jsonl"
     server = {"proc": None, "started": 0.0}
@@ -146,7 +146,7 @@ def smoke() -> str:
         )
         volume.commit()
 
-    from plexrestore.experiment import MatrixConfig
+    from duplexresume.experiment import MatrixConfig
 
     timed = Path(f"{ROOT}/results/audio/interview_v1.timed.yaml")
     if not timed.exists():
@@ -161,7 +161,7 @@ def smoke() -> str:
 @app.function(**common, timeout=10 * 3600, retries=modal.Retries(max_retries=3))
 def experiment(config: str = "experiments/main.yaml") -> str:
     """The main experiment; a retried (preempted) call resumes in the same results dir."""
-    from plexrestore.experiment import load_config
+    from duplexresume.experiment import load_config
 
     cfg = load_config(Path(ROOT) / config)
     return _run_matrix(cfg, f"{DATA}/results/{cfg.name}")
@@ -170,7 +170,7 @@ def experiment(config: str = "experiments/main.yaml") -> str:
 @app.function(**common, timeout=3 * 3600, retries=modal.Retries(max_retries=3))
 def cap_sweep(cap: int) -> str:
     """One pinned-prompt cap: the server starts with --max-pinned-frames <cap>."""
-    from plexrestore.experiment import load_config
+    from duplexresume.experiment import load_config
 
     cfg = load_config(Path(ROOT) / "experiments" / "cap_sweep.yaml")
     cfg.max_pinned_frames = cap

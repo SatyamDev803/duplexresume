@@ -14,7 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from plexrestore.snapshot import Snapshot, snapshot_files
+from duplexresume.snapshot import Snapshot, snapshot_files
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 

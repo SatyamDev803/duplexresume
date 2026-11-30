@@ -4,9 +4,9 @@ from pathlib import Path
 
 import numpy as np
 
-from plexrestore.script import Script, Turn, load_script, save_script
-from plexrestore.tts import SAMPLE_RATE, render_script
-from plexrestore.wav import read_wav
+from duplexresume.script import Script, Turn, load_script, save_script
+from duplexresume.tts import SAMPLE_RATE, render_script
+from duplexresume.wav import read_wav
 
 
 def stub_synth(text: str) -> np.ndarray:

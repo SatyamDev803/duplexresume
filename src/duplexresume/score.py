@@ -9,7 +9,7 @@ from __future__ import annotations
 import difflib
 import re
 
-from plexrestore.script import Fact
+from duplexresume.script import Fact
 
 _GREETING = re.compile(r"\b(hello|hi|hey|welcome|nice to meet)\b", re.IGNORECASE)
 

@@ -18,8 +18,8 @@ from pathlib import Path
 
 import numpy as np
 
-from plexrestore.script import Script
-from plexrestore.wav import write_wav
+from duplexresume.script import Script
+from duplexresume.wav import write_wav
 
 SAMPLE_RATE = 24000
 Synth = Callable[[str], np.ndarray]  # text -> float32 mono at 24 kHz

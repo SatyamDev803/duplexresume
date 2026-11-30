@@ -1,5 +1,5 @@
 [project]
-name = "plexrestore"
+name = "duplexresume"
 version = "0.1.0"
 description = "Keep a PersonaPlex full-duplex voice session across a disconnect, and measure what it costs and buys."
 requires-python = ">=3.12,<3.13"
@@ -23,8 +23,8 @@ modal = [
 ]
 
 [project.scripts]
-plexrestore-exp = "plexrestore.experiment:main"
-plexrestore-server = "plexrestore.cli:main"
+duplexresume-exp = "duplexresume.experiment:main"
+duplexresume-server = "duplexresume.cli:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -34,7 +34,7 @@ build-backend = "hatchling.build"
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/plexrestore"]
+packages = ["src/duplexresume"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

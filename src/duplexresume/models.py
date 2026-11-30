@@ -16,9 +16,9 @@ from pathlib import Path
 
 import torch
 
-from plexrestore.bundle import ModelBundle
+from duplexresume.bundle import ModelBundle
 
-log = logging.getLogger("plexrestore.models")
+log = logging.getLogger("duplexresume.models")
 
 DEFAULT_REPO = "nvidia/personaplex-7b-v1"
 

@@ -1,7 +1,7 @@
 """Heuristic scoring of the model's text stream (spot-checked by hand in the write-up)."""
 
-from plexrestore.score import recall, regreeted, repeated_questions
-from plexrestore.script import Fact
+from duplexresume.score import recall, regreeted, repeated_questions
+from duplexresume.script import Fact
 
 FACTS = [
     Fact(key="name", accept=["Arjun Mehta", "Arjun"], stated_in_turn=0),

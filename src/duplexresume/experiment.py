@@ -5,8 +5,8 @@ is appended to runs.jsonl and fsynced as soon as the run ends, then `on_run_done
 called (Modal passes `volume.commit`). Starting again on the same results directory skips
 the runs already in runs.jsonl, drops a half-written last line and redoes that run.
 
-    plexrestore-exp run experiments/main.yaml --url ws://localhost:8998/api/chat
-    plexrestore-exp summarize results/<dir>
+    duplexresume-exp run experiments/main.yaml --url ws://localhost:8998/api/chat
+    duplexresume-exp summarize results/<dir>
 """
 
 from __future__ import annotations
@@ -29,13 +29,13 @@ from typing import Any
 
 import yaml
 
-import plexrestore
-from plexrestore.client import (
+import duplexresume
+from duplexresume.client import (
     MODES, NEWPROC, DisconnectPlan, Restart, RunRecord, is_infra_error, run_id, run_session,
 )
-from plexrestore.prompt import extract_questions
-from plexrestore.score import recall, regreeted, repeated_questions
-from plexrestore.script import Script, load_script
+from duplexresume.prompt import extract_questions
+from duplexresume.score import recall, regreeted, repeated_questions
+from duplexresume.script import Script, load_script
 
 REGREET_WINDOW_S = 10.0
 
@@ -118,7 +118,7 @@ def env_info() -> dict[str, Any]:
         "cuda": torch.version.cuda if cuda else None,
         "gpu": torch.cuda.get_device_name(0) if cuda else None,
         "personaplex_commit": _personaplex_commit(),
-        "plexrestore": plexrestore.__version__,
+        "duplexresume": duplexresume.__version__,
         "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
     }
 
@@ -343,7 +343,7 @@ def _fmt(value: float | None) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="plexrestore-exp")
+    parser = argparse.ArgumentParser(prog="duplexresume-exp")
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run (or resume) an experiment matrix")
     run.add_argument("config", type=Path)

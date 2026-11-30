@@ -6,7 +6,7 @@ import pytest
 import torch
 
 from fakes import FakeLMGen, FakeMimi
-from plexrestore.snapshot import SnapshotMismatch, capture, load_snapshot, restore, snapshot_files
+from duplexresume.snapshot import SnapshotMismatch, capture, load_snapshot, restore, snapshot_files
 
 TIERS = ["gpu", "cpu", "disk"]
 
@@ -246,7 +246,7 @@ def test_load_snapshot_missing_raises(tmp_path: Path):
 def test_failed_resave_leaves_no_restorable_snapshot(tmp_path: Path, monkeypatch):
     """Saving the same name again rewrites the files under the old manifest; if that save
     fails halfway, the half-new files must not load as a valid snapshot."""
-    import plexrestore.snapshot as snapshot_module
+    import duplexresume.snapshot as snapshot_module
 
     modules = _modules()
     _run(modules, 0, 5)

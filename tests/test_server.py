@@ -15,9 +15,9 @@ from aiohttp import WSMsgType
 from aiohttp.test_utils import TestClient, TestServer
 
 from fakes import make_fake_bundle
-from plexrestore.bundle import ModelBundle
-from plexrestore.session_store import SessionStore
-from plexrestore.server import SessionServer
+from duplexresume.bundle import ModelBundle
+from duplexresume.session_store import SessionStore
+from duplexresume.server import SessionServer
 
 SR = 24000
 FRAME = 1920
@@ -376,7 +376,7 @@ async def test_in_memory_restore_reports_source(rig: Rig):
 async def test_restored_event_reports_lock_wait(rig: Rig, monkeypatch):
     """A slow save of the first session holds the lock; the reconnect waits for it, and
     that wait is reported apart from the restore itself."""
-    import plexrestore.server as server_module
+    import duplexresume.server as server_module
 
     real_capture = server_module.capture
 
@@ -397,7 +397,7 @@ async def test_restored_event_reports_lock_wait(rig: Rig, monkeypatch):
 async def test_failed_save_drops_the_session(rig: Rig, monkeypatch):
     """A save that fails (disk full) must not leave the earlier snapshot in the store,
     whose files may now be half rewritten: the session is gone, and the log says why."""
-    import plexrestore.server as server_module
+    import duplexresume.server as server_module
 
     first = await _session(rig, 15, session_id="s1", tier="disk")
     await first.ws.close()

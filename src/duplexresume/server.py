@@ -32,12 +32,12 @@ import sphn
 import torch
 from aiohttp import web
 
-from plexrestore.bundle import ModelBundle
-from plexrestore.prompt import fingerprint, wrap_with_system_tags
-from plexrestore.session_store import SessionEntry, SessionStore, valid_session_id
-from plexrestore.snapshot import TIERS, Tier, capture, load_snapshot, restore
+from duplexresume.bundle import ModelBundle
+from duplexresume.prompt import fingerprint, wrap_with_system_tags
+from duplexresume.session_store import SessionEntry, SessionStore, valid_session_id
+from duplexresume.snapshot import TIERS, Tier, capture, load_snapshot, restore
 
-log = logging.getLogger("plexrestore.server")
+log = logging.getLogger("duplexresume.server")
 
 KIND_HANDSHAKE = b"\x00"
 KIND_AUDIO = b"\x01"

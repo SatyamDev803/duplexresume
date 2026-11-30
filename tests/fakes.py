@@ -30,9 +30,9 @@ import numpy as np
 import torch
 from moshi.modules.streaming import StreamingContainer, StreamingModule
 
-from plexrestore.bundle import ModelBundle
-from plexrestore.script import Fact, Script, Turn
-from plexrestore.wav import write_wav
+from duplexresume.bundle import ModelBundle
+from duplexresume.script import Fact, Script, Turn
+from duplexresume.wav import write_wav
 
 AUDIO_CARD = 2048
 TEXT_VOCAB = 64
