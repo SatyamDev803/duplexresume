@@ -1,0 +1,86 @@
+{
+ "env": {
+  "python": "3.12.16",
+  "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.41",
+  "torch": "2.4.1+cu121",
+  "cuda": "12.1",
+  "gpu": "NVIDIA A100-SXM4-40GB",
+  "personaplex_commit": "16419a2ef7b98611f58c9df07477d00e5ad61d5f",
+  "plexrestore": "0.1.0",
+  "created": "2026-11-30T14:49:19+0000"
+ },
+ "cuda_graphs": true,
+ "voice": "NATF2.pt",
+ "peak_gpu_memory_gib": 18.698863983154297,
+ "step_ms_p50": 57.623528000021906,
+ "step_ms_p95": 62.16797399997631,
+ "steps_over_80ms": 3,
+ "cases": [
+  {
+   "tier": "gpu",
+   "fp8": false,
+   "frames_before_capture": 50,
+   "equal": true,
+   "matching_steps": "20/20",
+   "snapshot_mib": 218.18658828735352,
+   "full_state_mib": 1183.4365882873535,
+   "save_ms": 36.77834200001939,
+   "restore_ms": 24.158341000003247
+  },
+  {
+   "tier": "cpu",
+   "fp8": false,
+   "frames_before_capture": 50,
+   "equal": true,
+   "matching_steps": "20/20",
+   "snapshot_mib": 218.18658828735352,
+   "full_state_mib": 1183.4365882873535,
+   "save_ms": 442.0348639999929,
+   "restore_ms": 31.34381300000655
+  },
+  {
+   "tier": "disk",
+   "fp8": false,
+   "frames_before_capture": 50,
+   "equal": true,
+   "matching_steps": "20/20",
+   "snapshot_mib": 218.18658828735352,
+   "full_state_mib": 1183.4365882873535,
+   "save_ms": 615.158522999991,
+   "restore_ms": 147.49480700001527
+  },
+  {
+   "tier": "cpu",
+   "fp8": true,
+   "frames_before_capture": 50,
+   "equal": false,
+   "matching_steps": "1/20",
+   "snapshot_mib": 170.07135391235352,
+   "full_state_mib": 1183.4365882873535,
+   "save_ms": 45.58508800002414,
+   "restore_ms": 34.098472000010815
+  },
+  {
+   "tier": "cpu",
+   "fp8": false,
+   "frames_before_capture": 2100,
+   "equal": true,
+   "matching_steps": "20/20",
+   "snapshot_mib": 1183.4365882873535,
+   "full_state_mib": 1183.4365882873535,
+   "save_ms": 447.6589550000085,
+   "restore_ms": 211.11143300004187
+  },
+  {
+   "tier": "cpu",
+   "fp8": true,
+   "frames_before_capture": 2100,
+   "equal": false,
+   "matching_steps": "0/20",
+   "snapshot_mib": 648.0088539123535,
+   "full_state_mib": 1183.4365882873535,
+   "save_ms": 95.89969199998905,
+   "restore_ms": 92.89710500002002
+  }
+ ]
+}

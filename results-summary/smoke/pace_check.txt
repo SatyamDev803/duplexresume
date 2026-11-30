@@ -1,0 +1,5 @@
+| mode | at (s) | n | recall (mean ± sd) | repeats | re-greet | restore ms p50 | reconnect ms p50 | first audio ms p50 | snapshot MiB | errors |
+|---|---|---|---|---|---|---|---|---|---|---|
+| restore-gpu | 60 | 1 | 0.60 | 0.0 | 0% | 22.6 | 40.4 | 1.5 | 629.9 | 0 |
+
+pace_check (0.5 vs 1.0): DIFFERENT ['restore-gpu-060-s1']: keep pace 1

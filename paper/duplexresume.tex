@@ -1,0 +1,296 @@
+% duplexresume: arXiv preprint source. Before posting: verify every citation marked [Verify]
+% and write the AI-use disclosure. Compile with pdflatex (TeX Live 2023 or later).
+\documentclass[11pt]{article}
+\usepackage[letterpaper,margin=0.95in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepgfplotslibrary{fillbetween}
+\usepackage[hidelinks]{hyperref}
+\usepackage[font=small,labelfont=bf]{caption}
+
+\definecolor{accent}{HTML}{1F4E8C}
+\definecolor{crestore}{HTML}{1F5FBF}
+\definecolor{ctext}{HTML}{D9822B}
+\definecolor{cnone}{HTML}{6B7280}
+\definecolor{cfresh}{HTML}{C0392B}
+\setlist{itemsep=2pt,topsep=4pt}
+
+\title{Keeping a Full-Duplex Speech Model's Conversation Alive Across a Dropped Connection: Exact State Restore versus Text Replay}
+\author{Satyam Sharma\\[2pt]
+\small Independent researcher \quad \texttt{sharmasatyam1603@gmail.com}\\[2pt]
+\small Code and run records: \url{https://github.com/SatyamDev803/duplexresume}}
+\date{\small Preprint, not peer reviewed. December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Full-duplex speech models listen and speak at the same time and keep the whole conversation in their own key-value (KV) cache. When a client's connection drops, a serving stack usually discards that cache; the common workaround starts a new session and re-sends a text summary of the conversation in the prompt. We compare that workaround with saving the model's exact streaming state when the connection drops and writing it back on reconnect. On NVIDIA PersonaPlex~7B, a Moshi fine-tune, on NVIDIA A100 GPUs, we run 140 scripted interview sessions that disconnect between 66 and 239 seconds into the conversation. Restoring the state reproduces the model's output token for token on GPU, pinned-CPU and disk tiers, and reconnects in a median of 31\,ms against 677\,ms for text replay. Restored sessions never greeted the user again (0 of 49 runs), while every text-replay and fresh session did (56 of 56), even though the replay prompt says not to. Up to 207\,s, recall of five facts stated in the first 44\,s does not differ measurably between the two methods. At 239\,s, restore falls to the level of an uninterrupted session (0.08 of facts recalled) while text replay keeps 0.52 ($p=0.024$): the facts, and the model's own earlier recap of them, have left its sliding attention window. The two methods fail in opposite places, which points to a hybrid of the two.
+
+\medskip\noindent\textbf{Keywords:} full-duplex spoken dialogue, KV cache, session persistence, fault tolerance, speech language models, model serving
+\end{abstract}
+
+\section{Introduction}
+A voice agent that holds a conversation in real time is a long-lived, stateful process. Full-duplex models such as Moshi~\cite{moshi} and PersonaPlex~\cite{personaplex} go further than turn-based pipelines: they consume and produce audio frames continuously, 12.5 per second, and their memory of the conversation is the KV cache of a transformer over a window of those frames. Network connections, however, drop: a phone changes cells, a laptop sleeps, a load balancer recycles a worker. A serving stack that ties the session to the connection loses the cache with it.
+
+The usual remedy treats the dropped session as lost, starts a new one, and puts a text account of what happened into its system prompt. This is cheap to build and survives anything, but it restarts the model's dialogue state: in our runs the model greeted the user again every time. The alternative treats the model's streaming state as a checkpoint, saved when the connection drops and written back when the same session reconnects. Text-serving systems already save and reload KV caches to reuse prompts across requests~\cite{vllm,cachedattention,cachegen}. We ask what happens when the cache \emph{is} the conversation, in a model whose cache is a ring buffer that forgets.
+
+This report makes three contributions:
+\begin{enumerate}
+\item An implementation of save and restore for PersonaPlex's streaming state that is exact under CUDA graphs, including after the ring KV cache wraps, with GPU, pinned-CPU and disk tiers (Section~\ref{sec:method}).
+\item A measured comparison of restore against text replay and a fresh session over 140 scripted sessions: exactness, reconnect latency, snapshot size, re-greeting and recall (Section~\ref{sec:results}).
+\item The finding that the two methods fail in opposite places, with the crossover point for this model and script and an account of where it comes from (Section~\ref{sec:discussion}).
+\end{enumerate}
+
+\section{Background}
+\subsection{PersonaPlex and its memory}
+PersonaPlex~7B~\cite{personaplex} fine-tunes Moshi~\cite{moshi} to follow a role given as a text prompt and a voice prompt. Audio is encoded by the Mimi codec at 12.5 frames per second (80\,ms per frame), and the model steps once per frame over the user's audio stream and its own text and audio streams. Attention uses a ring KV cache of 2048 positions (163.84\,s, the training length). The system prompt occupies the first positions and is kept (``pinned''); later positions are overwritten once the ring is full. In our setup the prompt took about 120 frames, inferred from the server's frame counter, so the sliding part of the window covers roughly the most recent \textbf{154\,s} of conversation.
+
+\subsection{CUDA graphs constrain the restore}
+Meeting the 80\,ms frame budget needs CUDA graphs. On our GPU a step takes 57.6\,ms at the median and 62.2\,ms at the 95th percentile with graphs, against 318\,ms and 373\,ms without them. A captured graph reads and writes fixed device buffers, so a restore must copy into the existing state tensors rather than replace them.
+
+\section{Method}\label{sec:method}
+\subsection{Snapshot}
+We capture the model's streaming state through PersonaPlex's own streaming-state interface: per-layer KV caches and ring offsets of the main transformer, the codec's streaming state, and the random-number generator state. The depth transformer keeps no state between steps, so there is nothing of it to save. Before the ring wraps only the filled slots are saved, so the snapshot grows with the conversation, from 218\,MiB after 50 frames and 630\,MiB after 942 frames up to 1183\,MiB once the ring is full. Three exact tiers keep the snapshot in GPU memory, in pinned CPU memory with non-blocking copies, or on local disk. A fourth, lossy tier stores the KV caches on the CPU as float8 (648\,MiB instead of 1183\,MiB with a full ring; the pinned prompt keys stay at full precision).
+
+\subsection{Restore}
+On reconnect with a known session ID, the server copies the snapshot back into the live tensors, in place for CUDA graphs, and resumes stepping. The model's clock is paused during the gap: no audio arrives, so it takes no steps. The random-number generator state is saved and restored with the snapshot. Sampled output after a reconnect can still differ from an uninterrupted session's, because the input around the drop differs: the last few audio frames before the disconnect are not delivered, and the user's audio resumes after the gap.
+
+\subsection{Baselines}
+Table~\ref{tab:modes} lists the reconnect modes.
+\begin{table}[h]
+\centering\small
+\caption{Reconnect modes compared. The fact summary used by text replay is taken from the script, a best case for that method.}\label{tab:modes}
+\begin{tabular}{ll}
+\toprule
+Mode & What happens on reconnect\\
+\midrule
+none & No disconnect; the same session continues (control)\\
+fresh & New session with the original system prompt\\
+text replay & New session; prompt adds the questions already asked, a summary of the facts,\\
+ & and ``Continue the interview; do not greet again.''\\
+restore (GPU / CPU / disk) & Saved state copied back into the running model from that tier\\
+restore (CPU float8) & As CPU, with KV caches stored as float8 (lossy)\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Experimental setup}\label{sec:setup}
+\subsection{Interview script}
+A fixed, fictional job interview. The model plays an interviewer, with its role and voice prompt fixed; a recorded candidate, rendered with the Kokoro text-to-speech model, speaks 18 turns with a fixed reply window after each. The candidate states five facts in the first 44\,s: name, years of experience, main language, last project and notice period. The candidate track does not react to the model.
+
+\subsection{Disconnect schedule}
+The client drops the connection at the turn boundary nearest a target time, waits 5\,s, and reconnects in one of the modes (Table~\ref{tab:exps}).
+\begin{table}[h]
+\centering\small
+\caption{The two experiments. Seeds per cell are 5, except fresh (3) and the CPU and disk tiers in the main experiment (1 each: they restore the same bit-identical state as the GPU tier and are run for their timings).}\label{tab:exps}
+\begin{tabular}{llllr}
+\toprule
+Experiment & Boundaries (s) & Modes & Recall question & Runs\\
+\midrule
+Main & 65.75, 206.5 & all 7 & the script's next turn & 50\\
+Age sweep & 65.75, 114.7, 146.0, 206.5, 238.5 & none, fresh, text, restore (GPU) & one fixed question, then stop & 90\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Metrics}
+\begin{itemize}
+\item \textbf{Recall:} the share of the five facts named in the model's text stream in the scoring window, by whole-word match of accepted phrasings. The main experiment scores from the boundary to the turn after the recap request; the age sweep scores only the reply to its question. The two experiments are therefore not compared with each other.
+\item \textbf{Re-greeting:} a greeting word in the model's first 10\,s after the boundary.
+\item \textbf{Reconnect time:} from the client's reconnect to the server's handshake, including the restore or the prompt prefill.
+\item \textbf{Cost:} reconnect time multiplied by the GPU price (\$2.10 per hour).
+\end{itemize}
+
+\subsection{Hardware and software}
+NVIDIA A100-SXM4 GPUs on Modal: 40GB for the smoke test and the main experiment, 80GB for the age sweep (the experiment requested 40GB; the platform assigned the larger card, which has the same compute); PersonaPlex at commit \texttt{16419a2}, PyTorch 2.4.1, CUDA 12.1; peak GPU memory 18.7\,GiB on the 40GB card. The client runs in real time: running it twice as fast changed the outputs, because a step (62\,ms at p95) does not fit in half a frame. All 140 runs, with a smoke test, a pilot and a short live session, used \$20.17 of GPU credit.
+
+\section{Results}\label{sec:results}
+\subsection{Exactness}
+After 50 frames (and, for the CPU tier, after 2100 frames, past the ring wrap) we save, take 20 steps, restore and take the same 20 steps again under a fixed seed (Table~\ref{tab:exact}).
+\begin{table}[h]
+\centering\small
+\caption{Restore exactness and cost per tier, with CUDA graphs. Results without graphs were the same for matching steps.}\label{tab:exact}
+\begin{tabular}{lrrrrr}
+\toprule
+Tier & Frames before save & Matching steps & Snapshot (MiB) & Save (ms) & Restore (ms)\\
+\midrule
+GPU & 50 & \textbf{20 / 20} & 218 & 37 & 24\\
+CPU (pinned) & 50 & \textbf{20 / 20} & 218 & 442 & 31\\
+Disk & 50 & \textbf{20 / 20} & 218 & 615 & 147\\
+CPU float8 & 50 & 1 / 20 & 170 & 46 & 34\\
+\midrule
+\multicolumn{6}{l}{\footnotesize\textsc{after the ring wraps}}\\
+CPU (pinned) & 2100 & \textbf{20 / 20} & 1183 & 448 & 211\\
+CPU float8 & 2100 & 0 / 20 & 648 & 96 & 93\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reconnect latency and cost}
+A GPU restore takes a median of 15.7\,ms, and the client is back in the conversation in 31.4\,ms. Text replay needs 677\,ms, mostly to prefill its longer prompt (Figure~\ref{fig:latency}). The reconnect itself costs about \$0.02 of GPU time per thousand reconnects with a GPU restore and \$0.39 with text replay. A full-ring snapshot of 1183\,MiB (648\,MiB in float8) bounds how many idle sessions one GPU or host can hold.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[xbar, width=0.82\linewidth, height=5.2cm, bar width=9pt, xmin=0, xmax=800,
+  xlabel={Median reconnect time (ms)}, symbolic y coords={text replay,fresh,restore disk,restore CPU float8,restore CPU,restore GPU},
+  ytick=data, y dir=reverse, nodes near coords, nodes near coords align={horizontal}, every node near coord/.append style={font=\footnotesize},
+  axis x line*=bottom, axis y line*=left, xmajorgrids, grid style={gray!20}, tick label style={font=\footnotesize}]
+\addplot[fill=crestore, draw=none] coordinates {(31,restore GPU) (59,restore CPU) (62,restore CPU float8) (168,restore disk)};
+\addplot[fill=cfresh, draw=none] coordinates {(326,fresh)};
+\addplot[fill=ctext, draw=none] coordinates {(677,text replay)};
+\end{axis}
+\end{tikzpicture}
+\caption{Median reconnect time (client reconnect to server handshake), both experiments pooled (40GB and 80GB A100): restore GPU 35 runs, CPU 2, CPU float8 10, disk 2, fresh 21, text replay 35. Maxima: 47, 68, 64, 197, 486 and 825\,ms.}\label{fig:latency}
+\end{figure}
+
+\subsection{Re-greeting}
+No restored session greeted the user again (0 of 49 runs across all tiers), nor did any uninterrupted session (0 of 35). Every fresh and every text-replay session did (56 of 56), despite the explicit instruction in the replay prompt. Table~\ref{tab:quotes} shows the difference in the transcripts.
+
+\begin{table}[h]
+\centering\small
+\caption{Model text in the first seconds after a reconnect at 66\,s (seed 2).}\label{tab:quotes}
+\begin{tabular}{lp{0.68\linewidth}}
+\toprule
+Mode & Model output\\
+\midrule
+restore & ``You mentioned 3 years in Rust, a payment service, and a 45 day notice. That's all we have so far.''\\
+text replay & ``Hello, Northwind Robotics. \ldots{} You Arjun Mehta and you've been at Northwind for about three years.''\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Recall against conversation length}
+Table~\ref{tab:age} and Figure~\ref{fig:age} show the age sweep. A fresh session recalls nothing at any point. Up to the 206.5\,s boundary, restore and text replay are within noise of each other (permutation tests, five runs each, $p\ge0.3$). At 238.5\,s, restore drops to 0.08, exactly the level of the uninterrupted session, while text replay holds at 0.52 ($p=0.024$). The main experiment points the same way at 206.5\,s (restore 0.24, text 0.48, none 0.12; $p=0.31$, not significant; Appendix~\ref{app:main}).
+
+\begin{table}[h]
+\centering\small
+\caption{Age sweep: mean recall ($\pm$ s.d.) of five facts in the reply to a recall question asked right after the reconnect. Five runs per cell, three for fresh. Re-greeting: none 0/25, restore 0/25, fresh 15/15, text replay 25/25.}\label{tab:age}
+\begin{tabular}{rccccr}
+\toprule
+Boundary (s) & none & fresh & text replay & restore (GPU) & $p$ (text vs restore)\\
+\midrule
+65.8 & 0.28 $\pm$ 0.23 & 0.00 & 0.56 $\pm$ 0.38 & 0.56 $\pm$ 0.26 & 1.00\\
+114.7 & 0.68 $\pm$ 0.11 & 0.00 & 0.64 $\pm$ 0.26 & 0.52 $\pm$ 0.18 & 0.60\\
+146.0 & 0.36 $\pm$ 0.17 & 0.00 & 0.44 $\pm$ 0.30 & 0.64 $\pm$ 0.09 & 0.32\\
+206.5 & 0.56 $\pm$ 0.09 & 0.00 & 0.52 $\pm$ 0.23 & 0.44 $\pm$ 0.17 & 0.76\\
+238.5 & 0.08 $\pm$ 0.18 & 0.00 & \textbf{0.52 $\pm$ 0.23} & 0.08 $\pm$ 0.18 & \textbf{0.024}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=0.9\linewidth, height=6.4cm, xlabel={Disconnect boundary (s into the conversation)}, ylabel={Recall (share of 5 facts)},
+  ymin=0, ymax=1, xmin=55, xmax=250, xtick={65.75,114.7,146,206.5,238.5}, xticklabels={66,115,146,207,239},
+  legend style={at={(0.5,1.03)},anchor=south,legend columns=4,draw=none,font=\footnotesize}, grid=major, grid style={gray!15},
+  tick label style={font=\footnotesize}, label style={font=\small}]
+\fill[accent!8] (axis cs:225,0) rectangle (axis cs:237,1);
+\draw[accent!70, dashed] (axis cs:198,0) -- (axis cs:198,1);
+\node[font=\scriptsize, text=accent, anchor=east] at (axis cs:196,0.95) {facts leave window (est.\ $\sim$198\,s)};
+\node[font=\scriptsize, text=accent, align=center] at (axis cs:231,0.92) {recap\\leaves};
+\addplot[thick, crestore, mark=*, error bars/.cd, y dir=both, y explicit] coordinates {
+  (64.75,0.56) +- (0,0.26) (113.7,0.52) +- (0,0.18) (145,0.64) +- (0,0.09) (205.5,0.44) +- (0,0.17) (237.5,0.08) +- (0,0.08)};
+\addlegendentry{restore (GPU)}
+\addplot[thick, ctext, mark=square*, error bars/.cd, y dir=both, y explicit] coordinates {
+  (66.75,0.56) +- (0,0.38) (115.7,0.64) +- (0,0.26) (147,0.44) +- (0,0.30) (207.5,0.52) +- (0,0.23) (239.5,0.52) +- (0,0.23)};
+\addlegendentry{text replay}
+\addplot[thick, cnone, dashed, mark=o, mark options={solid,fill=white}] coordinates {(65.75,0.28) (114.7,0.68) (146,0.36) (206.5,0.56) (238.5,0.08)};
+\addlegendentry{no disconnect}
+\addplot[thick, cfresh, dotted] coordinates {(65.75,0) (114.7,0) (146,0) (206.5,0) (238.5,0)};
+\addlegendentry{fresh}
+\end{axis}
+\end{tikzpicture}
+\caption{Recall against disconnect time (age sweep, mean $\pm$ s.d.; restore and text replay are offset slightly for legibility). Restore tracks the uninterrupted session; text replay does not depend on the model's memory. The dashed line and the shaded band mark when the candidate's facts and then the model's own recap of them leave the sliding window, estimated from the frame counter (Section~\ref{sec:why}).}\label{fig:age}
+\end{figure}
+
+\subsection{Question wording}
+At the 206.5\,s boundary, the same uninterrupted session recalled 0.12 of the facts when asked the script's own question and 0.56 when asked the age-sweep question; at 65.75\,s, 0.68 and 0.28. Recall levels are therefore specific to the question, and we compare modes only under the same question.
+
+\subsection{Float8 storage}
+Storing the KV caches in float8 cuts the full-ring snapshot to 55\% of its size but is not exact. Its recall at 65.75\,s (0.60) was close to the GPU tier's (0.52) and lower at 206.5\,s (0.08 against 0.24), with five runs each.
+
+\section{Discussion}\label{sec:discussion}
+\subsection{Why restore falls off}\label{sec:why}
+Restore reproduces the uninterrupted session's state, so it can recall only what that session still holds, and its curve follows the no-disconnect control. With about 120 prompt frames pinned, the sliding window covers roughly the last 154\,s. The candidate's facts end at 44\,s, so they leave the window by about 198\,s, yet recall at the 206.5\,s boundary stays high for both restore and the control. One explanation consistent with our data: the model's own recap after the 65.75\,s turn, at about 71--83\,s, restates the facts and keeps them in the window until roughly 225--237\,s. By the 238.5\,s boundary that recap has left as well, and both curves drop. We have not tested this directly.
+
+\subsection{The two methods are complementary}
+Restore keeps what a text summary cannot carry: who has said what, the turn in progress, the voice and the register, so the conversation does not restart. Text replay keeps facts beyond the window but restarts the dialogue. This suggests a hybrid: restore the exact state, and add to the pinned prompt only the facts that have aged out of the window. Measuring that hybrid is the natural next step.
+
+\section{Limitations}
+\begin{itemize}
+\item \textbf{Scale.} One model, one scripted interview, one synthetic user voice outside the training distribution, five seeds per cell. Most recall differences before 207\,s are within noise, and the comparisons are not corrected for multiple testing.
+\item \textbf{Scoring.} Recall is a keyword match: two fresh runs in the main experiment scored a fact by inventing a plausible ``3 years of experience''. Re-greeting is a word list.
+\item \textbf{Script.} The user track does not react, and the text summary comes from the script, a best case for replay.
+\item \textbf{Training length.} Disconnects beyond 164\,s run the model past its training length, which affects every mode, so modes are compared with the control at the same point.
+\item \textbf{Not measured within the \$30 budget:} moving a session across machines, restarting the server process during the gap, and larger pinned prompts.
+\end{itemize}
+
+\section{Related work}
+Moshi~\cite{moshi} introduced the full-duplex architecture and the Mimi codec that PersonaPlex~\cite{personaplex} builds on. Full-Duplex-Bench~\cite{fdbench} evaluates turn-taking and interruption handling within one session; we measure what survives across a dropped connection. In text LLM serving, PagedAttention~\cite{vllm} manages KV memory in blocks, CachedAttention~\cite{cachedattention} saves the KV caches of multi-turn conversations to host memory and disk to avoid recomputing them, and CacheGen~\cite{cachegen} compresses KV caches for transfer. StreamingLLM~\cite{streamingllm} keeps a few initial ``sink'' positions in a sliding window, as PersonaPlex keeps its prompt. Our setting differs in that the cache is a real-time audio conversation on a ring buffer, and restoring it changes the dialogue behaviour, not only the cost.
+
+\section{Conclusion}
+Saving and restoring a full-duplex speech model's exact state lets a conversation survive a dropped connection: it is fast, exact, and removes the restart that text replay causes. It cannot recover what the model itself has forgotten, and for this model and script that happens between 207 and 239 seconds, where re-sent text is the only source of the early facts. A serving stack for always-on voice agents should keep both.
+
+\section*{Acknowledgements and AI use}
+[Fill: disclosure of AI assistance in writing code and text, as required by the venue.]
+
+\begin{thebibliography}{9}\small
+\bibitem{moshi} A.~D\'efossez et al. Moshi: a speech-text foundation model for real-time dialogue. \emph{arXiv:2410.00037}, 2024.
+\bibitem{personaplex} R.~Roy et al. PersonaPlex. \emph{arXiv:2602.06053}, 2026. [Verify title and authors.]
+\bibitem{fdbench} G.-T.~Lin et al. Full-Duplex-Bench: a benchmark to evaluate full-duplex spoken dialogue models on turn-taking capabilities. \emph{arXiv:2503.04721}, 2025. [Verify.]
+\bibitem{vllm} W.~Kwon et al. Efficient memory management for large language model serving with PagedAttention. \emph{SOSP}, 2023.
+\bibitem{cachedattention} B.~Gao et al. Cost-efficient large language model serving for multi-turn conversations with CachedAttention. \emph{USENIX ATC}, 2024.
+\bibitem{cachegen} Y.~Liu et al. CacheGen: KV cache compression and streaming for fast large language model serving. \emph{ACM SIGCOMM}, 2024.
+\bibitem{streamingllm} G.~Xiao et al. Efficient streaming language models with attention sinks. \emph{ICLR}, 2024.
+\end{thebibliography}
+
+\clearpage
+\appendix
+\section{Main experiment, all modes}\label{app:main}
+\begin{table}[h]
+\centering\small
+\caption{Main experiment (50 runs). Recall is scored from the boundary to the turn after the script's recap request, so it is not comparable with Table~\ref{tab:age}. CPU and disk tiers ran one seed each.}
+\begin{tabular}{lrcrrr}
+\toprule
+Mode & Runs & Recall & Re-greet & Reconnect p50 (ms) & Snapshot (MiB)\\
+\midrule
+\multicolumn{6}{l}{\footnotesize\textsc{disconnect at 65.75 s}}\\
+none & 5 & 0.68 $\pm$ 0.11 & 0\% & -- & --\\
+fresh & 3 & 0.07 $\pm$ 0.12 & 100\% & 325 & --\\
+text replay & 5 & 0.64 $\pm$ 0.17 & 100\% & 581 & --\\
+restore, GPU & 5 & 0.52 $\pm$ 0.18 & 0\% & \textbf{29} & 630\\
+restore, CPU & 1 & 0.80 & 0\% & 49 & 630\\
+restore, disk & 1 & 0.80 & 0\% & 139 & 630\\
+restore, CPU float8 & 5 & 0.60 $\pm$ 0.20 & 0\% & 46 & 371\\
+\midrule
+\multicolumn{6}{l}{\footnotesize\textsc{disconnect at 206.5 s}}\\
+none & 5 & 0.12 $\pm$ 0.18 & 0\% & -- & --\\
+fresh & 3 & 0.07 $\pm$ 0.12 & 100\% & 322 & --\\
+text replay & 5 & 0.48 $\pm$ 0.30 & 100\% & 696 & --\\
+restore, GPU & 5 & 0.24 $\pm$ 0.26 & 0\% & \textbf{28} & 1183\\
+restore, CPU & 1 & 0.00 & 0\% & 68 & 1183\\
+restore, disk & 1 & 0.00 & 0\% & 197 & 1183\\
+restore, CPU float8 & 5 & 0.08 $\pm$ 0.11 & 0\% & 64 & 648\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Reproducibility}
+\begin{itemize}
+\item Environment: Python 3.12, PyTorch 2.4.1+cu121, CUDA 12.1, PersonaPlex \texttt{moshi-personaplex} at \texttt{16419a2}, exact versions in \texttt{uv.lock}; each results folder records \texttt{env.json}.
+\item Runs: \texttt{modal run modal\_app.py::smoke}, then \texttt{modal run modal\_app.py::experiment} with \texttt{experiments/main.yaml} and \texttt{experiments/age\_sweep.yaml}, at pace 1. Each run is written as it finishes, so a preempted job resumes.
+\item Records: every run stores its timed transcript before and after the boundary, the model's audio, timings and scores (\texttt{runs.jsonl}, \texttt{record.json}); summaries are in \texttt{results-summary/}.
+\item Statistics: two-sided exact permutation tests on per-run recall, five runs per group.
+\end{itemize}
+\end{document}
