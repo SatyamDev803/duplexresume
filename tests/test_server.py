@@ -219,11 +219,14 @@ async def test_restore_prompt_mismatch_errors(rig: Rig):
 
 @pytest.mark.parametrize("session_id", ["../x", "a/b", "x" * 200])
 async def test_invalid_session_id_rejected(rig: Rig, session_id: str):
+    # rig.tmp.parent is pytest's shared base directory, which also holds other tests'
+    # snapshots: check that this connection created no new snapshot file anywhere in it.
+    before = set(rig.tmp.parent.rglob("*.safetensors"))
     conn = await _connect(rig, session_id=session_id, tier="disk")
     await conn.read_until(lambda: conn.closed)
     assert conn.events == [{"type": "error", "code": "invalid_session_id"}]
     assert not rig.snaps.exists() or not any(rig.snaps.rglob("*"))
-    assert not any(p.name.endswith(".safetensors") for p in rig.tmp.parent.rglob("*"))
+    assert set(rig.tmp.parent.rglob("*.safetensors")) == before
 
 
 @pytest.mark.parametrize(
