@@ -1,4 +1,4 @@
-# Restore into a new server process (Task 12): the server is restarted during the gap and
+# Restore into a new server process (not run yet): the server is restarted during the gap and
 # the session comes back only through its disk snapshot. Compared with restore-disk in the
 # same process. 2 modes x 2 points x 5 seeds = 20 runs; each newproc run reloads the model
 # (a few minutes), so about 1 to 1.5 A100 hours.
