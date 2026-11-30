@@ -22,7 +22,7 @@ import statistics
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from importlib import metadata
 from pathlib import Path
 from typing import Any
@@ -60,6 +60,14 @@ class MatrixConfig:
     modes: list[str]
     probe: bool = False  # age sweep: probe right after the boundary, then end the run
     gpu_usd_per_s: float | None = None  # GPU price, for the cost-per-reconnect column
+    # Seconds of wall time per second of script audio: 1 = real time, 0.5 = twice as fast,
+    # 0 = as fast as the server answers. Model output is computed frame by frame, so a pace
+    # under 1 changes cost, not results, while the server's step time stays under
+    # pace x 80 ms (the Modal smoke test checks this; see `same_outputs`).
+    pace: float = 1.0
+    # Run a mode on only the first N seeds, e.g. {"fresh": 3}: for modes whose outcome
+    # barely varies, or tiers that restore bit-identical state and are run for timing only.
+    mode_seeds: dict[str, int] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -88,21 +96,37 @@ def load_config(path: Path) -> MatrixConfig:
         modes=[str(m) for m in raw["modes"]],
         probe=bool(raw.get("probe", False)),
         gpu_usd_per_s=float(raw["gpu_usd_per_s"]) if raw.get("gpu_usd_per_s") is not None else None,
+        pace=float(raw.get("pace", 1.0)),
+        mode_seeds={str(m): int(n) for m, n in (raw.get("mode_seeds") or {}).items()},
     )
+    validate(cfg)
+    return cfg
+
+
+def validate(cfg: MatrixConfig) -> None:
     unknown = [m for m in cfg.modes if m not in MODES]
     if unknown:
         raise ValueError(f"unknown modes: {unknown}")
-    return cfg
+    if cfg.pace < 0:
+        raise ValueError(f"pace must be 0 or more, got {cfg.pace}")
+    stray = [m for m in cfg.mode_seeds if m not in cfg.modes]
+    if stray:
+        raise ValueError(f"mode_seeds names modes not in the config: {stray}")
+    bad = {m: n for m, n in cfg.mode_seeds.items() if not 1 <= n <= len(cfg.seeds)}
+    if bad:
+        raise ValueError(f"mode_seeds must be between 1 and {len(cfg.seeds)}: {bad}")
 
 
 def expand(cfg: MatrixConfig) -> list[PlannedRun]:
     """Disconnect point, then seed, then mode: the modes take turns, so slow drift on the
-    GPU (heat, other tenants) hits every mode alike."""
+    GPU (heat, other tenants) hits every mode alike. A mode in `mode_seeds` runs on the
+    first N seeds only."""
     return [
         PlannedRun(run_id(mode, at_s, seed), mode, at_s, seed)
         for at_s in cfg.disconnect_at_s
-        for seed in cfg.seeds
+        for i, seed in enumerate(cfg.seeds)
         for mode in cfg.modes
+        if i < cfg.mode_seeds.get(mode, len(cfg.seeds))
     ]
 
 
@@ -181,11 +205,16 @@ async def run_matrix(
     cfg: MatrixConfig,
     base_url: str,
     results_dir: Path,
-    pace: float = 1.0,
+    pace: float | None = None,
     on_run_done: Callable[[], None] | None = None,
     restart: Restart | None = None,
 ) -> Path:
-    """`restart` restarts the server (needed by restore-disk-newproc; see client.Restart)."""
+    """`restart` restarts the server (needed by restore-disk-newproc; see client.Restart).
+    `pace` overrides the config's pace; the pace used is saved in config.yaml, so a resume
+    at a different pace raises ConfigMismatch instead of mixing paces in one table."""
+    if pace is not None:
+        cfg = replace(cfg, pace=pace)
+    validate(cfg)
     if NEWPROC in cfg.modes and restart is None:
         raise ValueError(f"{NEWPROC} needs a restart hook that restarts the server")
     results_dir = Path(results_dir)
@@ -204,7 +233,7 @@ async def run_matrix(
             shutil.rmtree(out)  # a run that started but never got its line
         plan = DisconnectPlan(at_s=run.at_s, gap_s=cfg.gap_s, mode=run.mode, probe=cfg.probe)  # type: ignore[arg-type]
         extra = {"restart": restart} if run.mode == NEWPROC else {}
-        record = await run_session(base_url, script, plan, run.seed, out, pace=pace, **extra)
+        record = await run_session(base_url, script, plan, run.seed, out, pace=cfg.pace, **extra)
         infra = [e for e in record.errors if is_infra_error(e)]
         if infra:
             raise ServerUnavailable(f"{run.run_id}: {infra}")
@@ -216,6 +245,24 @@ async def run_matrix(
         if on_run_done is not None:
             on_run_done()
     return results_dir
+
+
+def same_outputs(a: Path, b: Path) -> list[str]:
+    """Run IDs whose model text or scores differ between two results directories of the
+    same runs (the smoke test runs one session at pace 1 and again at a faster pace). An
+    empty list means the faster pace is safe to use for that session."""
+    def load(results: Path) -> dict[str, tuple[str, str, Any]]:
+        out = {}
+        for raw in (Path(results) / "runs.jsonl").read_text(encoding="utf-8").splitlines():
+            line = json.loads(raw)
+            record = json.loads((Path(results) / line["run_id"] / "record.json").read_text(encoding="utf-8"))
+            before = "".join(piece for _, piece in record["text_before"])
+            after = "".join(piece for _, piece in record["text_after"])
+            out[line["run_id"]] = (before, after, line["scores"])
+        return out
+
+    first, second = load(a), load(b)
+    return sorted(rid for rid in first.keys() | second.keys() if first.get(rid) != second.get(rid))
 
 
 def saved_since(metrics_log: Path, session_id: str, since: float) -> bool:
@@ -304,8 +351,10 @@ def summarize(results_dir: Path) -> str:
     rows = [header, "|" + "---|" * columns]
     for (mode, at_s), runs in sorted(cells.items(), key=lambda kv: (kv[0][1], order.get(kv[0][0], 99))):
         rates = [r["scores"]["recall_rate"] for r in runs if r["scores"]["recall_rate"] is not None]
-        sd = statistics.stdev(rates) if len(rates) > 1 else 0.0
-        recall_cell = f"{statistics.mean(rates):.2f} ± {sd:.2f}" if rates else "-"
+        if len(rates) > 1:
+            recall_cell = f"{statistics.mean(rates):.2f} ± {statistics.stdev(rates):.2f}"
+        else:  # one seed (a timing-only tier): no spread to report
+            recall_cell = f"{rates[0]:.2f}" if rates else "-"
         mib = _median([r["snapshot_bytes"] / 2**20 for r in runs if r["snapshot_bytes"]])
         rows.append(
             "| " + " | ".join([
@@ -350,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--url", required=True, help="server websocket URL, e.g. ws://localhost:8998/api/chat")
     run.add_argument("--results-dir", type=Path, help="existing directory to resume, or a new one")
     run.add_argument("--max-pinned-frames", type=int, help="override the config's cap (cap sweep)")
-    run.add_argument("--pace", type=float, default=1.0)
+    run.add_argument("--pace", type=float, help="override the config's pace (1 = real time)")
     show = sub.add_parser("summarize", help="print the results table")
     show.add_argument("results_dir", type=Path)
     args = parser.parse_args(argv)

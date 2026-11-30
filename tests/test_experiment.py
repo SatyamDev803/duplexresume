@@ -15,6 +15,7 @@ from fakes import make_fake_bundle, make_test_script
 from duplexresume.client import RunRecord
 from duplexresume.experiment import (
     saved_since,
+    same_outputs,
     ServerUnavailable,
     ConfigMismatch,
     MatrixConfig,
@@ -52,14 +53,20 @@ def _lines(results: Path) -> list[dict]:
     return [json.loads(line) for line in (results / "runs.jsonl").read_text().splitlines()]
 
 
+class _Executed(list):
+    paces: list[float]
+
+
 @pytest.fixture
 def stub_runs(monkeypatch):
     """Replace run_session with a fast stub that records which runs executed."""
-    executed: list[str] = []
+    executed: _Executed = _Executed()
+    executed.paces = []
 
     async def fake_run_session(base_url, script, plan, seed, out_dir, pace=1.0, restart=None):
         rid = f"{plan.mode}-{int(round(plan.at_s)):03d}-s{seed}"
         executed.append(rid)
+        executed.paces.append(pace)
         if restart is not None:
             await restart(rid)
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -102,7 +109,8 @@ def test_matrix_expansion_count():
 def test_main_and_cap_sweep_configs_load():
     repo = Path(__file__).resolve().parents[1]
     main = load_config(repo / "experiments" / "main.yaml")
-    assert len(expand(main)) == 70  # 7 modes x 2 points x 5 seeds
+    # 2 points x (5 none + 3 fresh + 5 text + 5 gpu + 1 cpu + 1 disk + 5 cpu-fp8)
+    assert len(expand(main)) == 50
     sweep = load_config(repo / "experiments" / "cap_sweep.yaml")
     assert sweep.modes == ["none", "text"] and sweep.disconnect_at_s == [200]
     assert len(expand(sweep)) == 6
@@ -216,8 +224,8 @@ def test_age_sweep_config():
     sweep = load_config(repo / "experiments" / "age_sweep.yaml")
     assert sweep.probe is True
     assert sweep.modes == ["none", "fresh", "text", "restore-gpu"]
-    assert sweep.disconnect_at_s == [60, 120, 150, 180, 200, 240]
-    assert len(expand(sweep)) == 120
+    assert sweep.disconnect_at_s == [60, 120, 150, 200, 240]
+    assert len(expand(sweep)) == 90  # 5 points x (5 none + 3 fresh + 5 text + 5 restore-gpu)
 
 
 async def test_run_matrix_passes_probe(tmp_path: Path, monkeypatch):
@@ -359,3 +367,66 @@ async def test_cost_excludes_lock_wait(tmp_path: Path, monkeypatch):
     cfg = _config(tmp_path, modes=["restore-disk"], gpu_usd_per_s=1.0)
     table = summarize(await run_matrix(cfg, "ws://x", tmp_path / "r", pace=0))
     assert table.splitlines()[2].rstrip(" |").endswith("2.00")  # (12 - 10) ms x $1/s x 1000
+
+
+def test_mode_seeds_runs_first_n_seeds_only(tmp_path: Path):
+    cfg = _config(tmp_path, seeds=[1, 2, 3], modes=["none", "fresh"], mode_seeds={"fresh": 2})
+    assert [r.run_id for r in expand(cfg)] == [
+        "none-006-s1", "fresh-006-s1", "none-006-s2", "fresh-006-s2", "none-006-s3",
+    ]
+
+
+@pytest.mark.parametrize("mode_seeds", [{"text": 1}, {"fresh": 0}, {"fresh": 4}])
+def test_mode_seeds_rejects_bad_entries(tmp_path: Path, mode_seeds: dict):
+    with pytest.raises(ValueError):
+        _config(tmp_path, seeds=[1, 2, 3], modes=["none", "fresh"], mode_seeds=mode_seeds)
+
+
+def test_negative_pace_rejected(tmp_path: Path):
+    with pytest.raises(ValueError):
+        _config(tmp_path, pace=-0.5)
+
+
+async def test_run_matrix_uses_config_pace(tmp_path: Path, stub_runs):
+    cfg = _config(tmp_path, pace=0.5)
+    out = await run_matrix(cfg, "ws://unused", tmp_path / "results")
+    assert stub_runs.paces == [0.5, 0.5]
+    assert yaml.safe_load((out / "config.yaml").read_text())["pace"] == 0.5
+
+
+async def test_run_matrix_pace_override_is_recorded_and_guards_resume(tmp_path: Path, stub_runs):
+    cfg = _config(tmp_path)
+    out = await run_matrix(cfg, "ws://unused", tmp_path / "results", pace=0.6)
+    assert stub_runs.paces == [0.6, 0.6]
+    assert yaml.safe_load((out / "config.yaml").read_text())["pace"] == 0.6
+    with pytest.raises(ConfigMismatch):  # same results dir, different pace
+        await run_matrix(cfg, "ws://unused", out)
+
+
+def _write_run(results: Path, rid: str, text_after: str, recall_rate: float) -> None:
+    (results / rid).mkdir(parents=True, exist_ok=True)
+    record = {"text_before": [[1.0, " Hi"]], "text_after": [[6.5, text_after]]}
+    (results / rid / "record.json").write_text(json.dumps(record))
+    with open(results / "runs.jsonl", "a") as out:
+        out.write(json.dumps({"run_id": rid, "scores": {"recall_rate": recall_rate}}) + "\n")
+
+
+def test_same_outputs_flags_only_differing_runs(tmp_path: Path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _write_run(a, "restore-gpu-060-s1", " Arjun", 1.0)
+    _write_run(b, "restore-gpu-060-s1", " Arjun", 1.0)
+    assert same_outputs(a, b) == []
+    _write_run(a, "text-060-s1", " Arjun", 1.0)
+    _write_run(b, "text-060-s1", " Arjun", 0.5)  # same text, shifted scoring window
+    _write_run(a, "none-060-s1", " Arjun", 1.0)
+    _write_run(b, "none-060-s1", " Who", 1.0)
+    assert same_outputs(a, b) == ["none-060-s1", "text-060-s1"]
+
+
+async def test_summarize_single_seed_cell_has_no_spread(tmp_path: Path, stub_runs):
+    cfg = _config(tmp_path, seeds=[1, 2], modes=["none", "restore-cpu"], mode_seeds={"restore-cpu": 1})
+    table = summarize(await run_matrix(cfg, "ws://unused", tmp_path / "results", pace=0))
+    cpu = next(r for r in table.splitlines() if r.startswith("| restore-cpu"))
+    none = next(r for r in table.splitlines() if r.startswith("| none"))
+    assert "±" not in cpu and "| 1 |" in cpu
+    assert "±" in none
