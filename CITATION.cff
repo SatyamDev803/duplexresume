@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use this code or its results, please cite the preprint below."
+title: "duplexresume"
+abstract: "Exact save and restore of a full-duplex speech model's streaming state across dropped connections, compared with text replay and combined with it in a hybrid, for NVIDIA PersonaPlex 7B."
+type: software
+authors:
+  - family-names: Sharma
+    given-names: Satyam
+    orcid: "https://orcid.org/0009-0007-3603-2978"
+repository-code: "https://github.com/SatyamDev803/duplexresume"
+license: MIT
+keywords:
+  - full-duplex spoken dialogue
+  - KV cache
+  - checkpointing
+  - speech language models
+  - model serving
+preferred-citation:
+  type: generic
+  title: "Resuming Full-Duplex Spoken Dialogue After a Dropped Connection: Exact State Restore, Text Replay, and a Hybrid"
+  authors:
+    - family-names: Sharma
+      given-names: Satyam
+      orcid: "https://orcid.org/0009-0007-3603-2978"
+  year: 2026
+  notes: "Preprint, not peer reviewed."
+  url: "https://github.com/SatyamDev803/duplexresume"
