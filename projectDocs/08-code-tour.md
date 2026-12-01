@@ -822,7 +822,7 @@ flowchart LR
   experiment --> client & prompt & score & script
   score --> script
   tts --> script & wav
-  tts -.lazy import.-> kokoro
+  tts -.->|"lazy import"| kokoro
 
   smoke[scripts/smoke.py] --> experiment & models & prompt & server & snapshot & wav
   render[scripts/render_tts.py] --> script & tts
@@ -831,10 +831,10 @@ flowchart LR
 
   app[modal_app.py] --> experiment & standby
   app --> modal
-  app -.subprocess.-> cli
-  app -.subprocess.-> smoke
-  app -.subprocess python -m moshi.server.-> moshi
-  client -.websocket /api/chat.-> server
+  app -.->|"subprocess"| cli
+  app -.->|"subprocess"| smoke
+  app -.->|"subprocess: python -m moshi.server"| moshi
+  client -.->|"WebSocket /api/chat"| server
 ```
 
 Two import boundaries hold throughout:
