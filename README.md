@@ -5,8 +5,8 @@ disconnects and restores it exactly when the same session reconnects. This repos
 contains the implementation, the experiments that compare restore with text replay, and
 the accompanying paper.
 
-**Paper:** [Keeping a Full-Duplex Speech Model's Conversation Alive Across a Dropped
-Connection: Exact State Restore versus Text Replay](paper/duplexresume.pdf) (preprint,
+**Paper:** [Resuming Full-Duplex Spoken Dialogue After a Dropped Connection: Exact State
+Restore, Text Replay, and a Hybrid](paper/duplexresume.pdf) (preprint,
 December 2026). **Docs:** [projectDocs/](projectDocs/README.md).
 
 ## The problem
@@ -182,8 +182,8 @@ Author: Satyam Sharma, [ORCID 0009-0007-3603-2978](https://orcid.org/0009-0007-3
 
 ```bibtex
 @misc{sharma2026duplexresume,
-  title  = {Keeping a Full-Duplex Speech Model's Conversation Alive Across a Dropped
-            Connection: Exact State Restore versus Text Replay},
+  title  = {Resuming Full-Duplex Spoken Dialogue After a Dropped Connection: Exact State
+            Restore, Text Replay, and a Hybrid},
   author = {Sharma, Satyam},
   year   = {2026},
   note   = {Preprint},

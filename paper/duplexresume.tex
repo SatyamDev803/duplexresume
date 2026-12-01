@@ -25,7 +25,7 @@
 \definecolor{cfresh}{HTML}{C0392B}
 \definecolor{chybrid}{HTML}{2E8B57}
 
-\title{Keeping a Full-Duplex Speech Model's Conversation Alive Across a Dropped Connection: Exact State Restore versus Text Replay}
+\title{Resuming Full-Duplex Spoken Dialogue After a Dropped Connection: Exact State Restore, Text Replay, and a Hybrid}
 \author{Satyam~Sharma%
 \thanks{S. Sharma is an independent researcher (e-mail: sharmasatyam1603@gmail.com; ORCID: 0009-0007-3603-2978).}%
 \thanks{Code and run records: \url{https://github.com/SatyamDev803/duplexresume}. Preprint, not peer reviewed, December 2026.}}
@@ -38,7 +38,7 @@ Full-duplex spoken dialogue models listen and speak simultaneously and hold the 
 \end{abstract}
 
 \begin{IEEEkeywords}
-Full-duplex spoken dialogue, KV cache, session persistence, fault tolerance, speech language models, model serving.
+Full-duplex spoken dialogue, KV cache, checkpointing, session persistence, fault tolerance, hybrid memory, speech language models, model serving.
 \end{IEEEkeywords}
 
 \clearpage
@@ -115,7 +115,25 @@ The hybrid combines restore with a text summary. On reconnect, the server prefil
 \sigma_n(p) = n + (p - n) \bmod (W - n),
 \label{eq:slot}
 \end{equation}
-and once the ring has wrapped ($E > W$) the model attends to the $W$ consecutive positions $[E-W, E)$, namely the prefix followed by the most recent $W-n$ ring entries. Splicing a prefix of $n' > n$ frames keeps $E$, drops the oldest $n'-n$ ring entries, and moves every remaining entry from slot $\sigma_n(p)$ to slot $\sigma_{n'}(p)$. Ring keys are moved but not re-encoded, because each was encoded at its own position; the prefix keys are re-encoded at the positions the cache assigns to the prefix. Before the ring has wrapped nothing has been evicted, and the hybrid reduces to plain restore. In our runs the prefix grew from 121 to 158 frames, so the splice discarded the oldest 37 frames (3.0\,s) of context. As with text replay, the summary is taken from the script and therefore represents a best case.
+and once the ring has wrapped ($E > W$) the model attends to the $W$ consecutive positions $[E-W, E)$, namely the prefix followed by the most recent $W-n$ ring entries. Splicing a prefix of $n' > n$ frames keeps $E$, drops the oldest $n'-n$ ring entries, and moves every remaining entry from slot $\sigma_n(p)$ to slot $\sigma_{n'}(p)$. Ring keys are moved but not re-encoded, because each was encoded at its own position; the prefix keys are re-encoded at the positions the cache assigns to the prefix. Before the ring has wrapped nothing has been evicted, and the hybrid reduces to plain restore. In our runs the prefix grew from 121 to 158 frames, so the splice discarded the oldest 37 frames (3.0\,s) of context. As with text replay, the summary is taken from the script and therefore represents a best case. Fig.~\ref{fig:splice} illustrates the splice.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\footnotesize,
+  blk/.style={draw=black!60, minimum height=0.75cm, inner sep=1pt, align=center}]
+\node[anchor=east] at (-0.15,1.6) {restored cache};
+\node[blk, fill=crestore!18, minimum width=1.6cm, anchor=west] (p) at (0,1.6) {prompt\\$n=121$};
+\node[blk, fill=black!12, minimum width=0.9cm, anchor=west] (d) at (1.6,1.6) {oldest\\37};
+\node[blk, fill=white, minimum width=9.0cm, anchor=west] (r) at (2.5,1.6) {most recent $W-n'=1890$ frames of the conversation, slot $\sigma_{n}(p)$};
+\node[anchor=east] at (-0.15,0) {after the splice};
+\node[blk, fill=chybrid!22, minimum width=2.5cm, anchor=west] (p2) at (0,0) {role + facts\\$n'=158$};
+\node[blk, fill=white, minimum width=9.0cm, anchor=west] (r2) at (2.5,0) {same frames and keys, moved to slot $\sigma_{n'}(p)$};
+\draw[dashed, black!50] (r.south west) -- (r2.north west);
+\draw[dashed, black!50] (r.south east) -- (r2.north east);
+\draw[->, black!60] (0,-0.75) -- (11.5,-0.75) node[midway, below=1pt] {attended positions $[E-W,\,E)$, oldest to newest};
+\end{tikzpicture}
+\caption{The hybrid splice in a wrapped ring cache of $W=2048$ positions (not to scale). The restored cache holds the pinned prompt and the most recent $W-n$ frames. The splice replaces the prompt with a longer one that carries the fact summary, drops the oldest $n'-n=37$ frames (3.0\,s) to make room, and moves every remaining entry to the slot that~\eqref{eq:slot} assigns for the new prefix length. The conversation's most recent context, and with it the dialogue state, is kept.}\label{fig:splice}
+\end{figure}
 
 \subsection{Baselines}
 We compare restore and the hybrid with three alternatives (Table~\ref{tab:modes}). The uninterrupted session (\emph{none}) serves as the control. A \emph{fresh} session restarts with the original system prompt. \emph{Text replay} restarts with a prompt that additionally lists the questions already asked, summarizes the facts the user has stated, and instructs the model to continue without greeting again. Because the summary is taken from the script rather than produced by a model, it represents a best case for text replay.
@@ -304,6 +322,28 @@ restore (GPU) & 0.64 $\pm$ 0.09 & 0.32 $\pm$ 0.11 & 0.008 & 0.44 $\pm$ 0.17 & 0.
 \subsection{Hybrid restore (RQ4)}
 The hybrid recalled 0.74 at 206.5\,s and 0.58 at 238.5\,s (Table~\ref{tab:age}), more than restore at both boundaries ($p = 0.005$ and $p = 0.0004$) and not significantly different from text replay ($p = 0.19$ and $p = 1.0$). None of its 30 sessions greeted the user again. At 65.8\,s the splice did not apply, and recall (0.40) and reconnect time (36\,ms) matched plain restore. After the ring had wrapped, a hybrid reconnect took a median of 538 and 518\,ms at the two boundaries, of which the prefill of the new prompt and the splice took 480 and 468\,ms.
 
+Table~\ref{tab:facts} breaks recall down by fact. The facts are not forgotten uniformly. Restore and the control almost never repeat the candidate's name at any boundary, whereas text replay, whose prompt states it, usually does. At 238.5\,s restore keeps only the experience and the language, in 2 of 10 sessions each, while the hybrid recalls the language in all 10 sessions and the project in 8, but the name in only 3, against 7 for text replay.
+
+\begin{table}[h]
+\centering\small
+\caption{Recall per fact: number of sessions, out of ten, in which the model named each fact in reply to the recall question}\label{tab:facts}
+\begin{tabular}{llccccc}
+\toprule
+Boundary & Mode & Name & Experience & Language & Project & Notice period\\
+\midrule
+\multirow{4}{*}{206.5\,s} & none & 0 & 10 & 9 & 5 & 0\\
+& text replay & 8 & 8 & 8 & 4 & 1\\
+& restore (GPU) & 0 & 9 & 9 & 4 & 0\\
+& hybrid (GPU) & 3 & 10 & 10 & 8 & 6\\
+\midrule
+\multirow{4}{*}{238.5\,s} & none & 1 & 2 & 2 & 0 & 0\\
+& text replay & 7 & 8 & 7 & 4 & 2\\
+& restore (GPU) & 0 & 2 & 2 & 0 & 0\\
+& hybrid (GPU) & 3 & 6 & 10 & 8 & 2\\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \subsection{Sensitivity to question wording}
 Recall levels depend strongly on how the question is phrased. At the 206.5\,s boundary, the same uninterrupted session recalled 0.12 of the facts when asked the script's question and 0.56 when asked the age-sweep question; at 65.75\,s the corresponding values were 0.68 and 0.28. We therefore compare modes only under the same question.
 
@@ -315,10 +355,26 @@ Raising the cap on the pinned prompt from 512 to 768 and 1024 frames left every 
 
 \section{Discussion}\label{sec:discussion}
 \subsection{Why recall after restore declines}\label{sec:why}
-Because restore reproduces the state of the uninterrupted session, it cannot recall more than that state still holds, and at 238.5\,s its recall equals the control's. The facts are stated between 0 and 44\,s, so by~\eqref{eq:evict} they leave the window between approximately 154 and 198\,s. Recall at the 206.5\,s boundary nevertheless remains comparable to earlier boundaries for both restore and the control. The explanation is the model's own recap after the 65.75\,s turn, at approximately 71--83\,s, which restates the facts and keeps them attendable until approximately 225--237\,s. By the 238.5\,s boundary this recap has also been evicted, and recall drops for both. The recap ablation confirms this: without the recap, recall at 206.4\,s already falls to the level that the original script reaches only at 238.5\,s, for restore and for the control alike. What a restored session remembers is thus determined by what the conversation itself has most recently restated, not by when the facts were first stated.
+Because restore reproduces the state of the uninterrupted session, it cannot recall more than that state still holds, and at 238.5\,s its recall is close to the control's (0.08 against 0.10). The facts are stated between 0 and 44\,s, so by~\eqref{eq:evict} they leave the window between approximately 154 and 198\,s. Recall at the 206.5\,s boundary nevertheless remains comparable to earlier boundaries for both restore and the control. The explanation is the model's own recap after the 65.75\,s turn, at approximately 71--83\,s, which restates the facts and keeps them attendable until approximately 225--237\,s. By the 238.5\,s boundary this recap has also been evicted, and recall drops for both. The recap ablation confirms this: without the recap, recall at 206.4\,s already falls to the level that the original script reaches only at 238.5\,s, for restore and for the control alike. What a restored session remembers is thus determined by what the conversation itself has most recently restated, not by when the facts were first stated.
 
 \subsection{Complementary failure modes}
-Restore preserves what a text summary does not carry, namely the turn in progress and the voice and register of the exchange. As a result, the conversation does not restart. Text replay preserves facts beyond the attention window but resets the dialogue. These failure modes are complementary, and the hybrid shows that they can be combined: it keeps the dialogue state of restore and the recall of text replay. Text replay as studied here is a form of summary-based memory~\cite{recsum,memgpt}, and the hybrid combines such memory with state restore rather than replacing one with the other. Its cost is a prefill of the new prompt, about 0.5\,s in our setting, and the loss of the oldest context that the longer prefix displaces (3\,s here). A system could therefore restore plainly while the ring has not wrapped, and apply the hybrid only once facts may have been evicted.
+Restore preserves what a text summary does not carry, namely the turn in progress and the voice and register of the exchange. As a result, the conversation does not restart. Text replay preserves facts beyond the attention window but resets the dialogue. These failure modes are complementary, and the hybrid shows that they can be combined: it keeps the dialogue state of restore and the recall of text replay. Text replay as studied here is a form of summary-based memory~\cite{recsum,memgpt}, and the hybrid combines such memory with state restore rather than replacing one with the other. Its cost is a prefill of the new prompt, about 0.5\,s in our setting, and the loss of the oldest context that the longer prefix displaces (3\,s here). A system could therefore restore plainly while the ring has not wrapped, and apply the hybrid only once facts may have been evicted. Table~\ref{tab:summary} summarizes the trade-offs.
+
+\begin{table}[h]
+\centering\small
+\caption{Summary of the recovery methods. Reconnect times are medians (Fig.~\ref{fig:latency}; hybrid after the ring has wrapped); recall is at 238.5\,s (Table~\ref{tab:age}).}\label{tab:summary}
+\begin{tabular}{lcccc}
+\toprule
+& fresh & text replay & restore (GPU) & hybrid (GPU)\\
+\midrule
+Reconnect time & 326\,ms & 677\,ms & 31\,ms & 518--538\,ms\\
+State held per idle session & none & text & up to 1183\,MiB & up to 1183\,MiB\\
+Greeted the user again & 21 / 21 & 76 / 79 & 0 / 124 & 0 / 30\\
+Recall of early facts at 238.5\,s & 0.00 & 0.56 & 0.08 & 0.58\\
+Keeps the turn in progress & no & no & yes & yes\\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \subsection{Implications for serving}
 For a serving system, restore turns a reconnect into a memory-bound rather than compute-bound operation. With the snapshot in GPU memory, every reconnect completed within 47\,ms (Fig.~\ref{fig:latency}), but each idle session occupies up to 1183\,MiB. Tiering idle snapshots from GPU to host memory and disk, as text serving systems do for KV caches~\cite{cachedattention,mooncake}, is therefore the relevant design axis. A disk snapshot also survives a restart of the server process, and once the new process is running a reconnect costs only about 20\,ms more, so a deployment can replace servers without ending conversations. Moving a session to another machine through shared network storage preserved it exactly but took 6--10\,s, which is too slow for a seamless reconnect; transferring the snapshot directly between machines, as disaggregated and fault-tolerant text serving systems transfer KV caches~\cite{mooncake,dejavu}, is the natural improvement. Our float8 result indicates that the quantization that works well for text KV caches~\cite{kivi} should be evaluated against exactness, and not only against task accuracy, when the cache is the conversation.
