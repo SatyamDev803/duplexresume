@@ -30,7 +30,7 @@ This page documents every file in duplexresume. The project saves the complete s
 | [`paper/`](../paper/) | The preprint: [`duplexresume.pdf`](../paper/duplexresume.pdf) and its LaTeX source `duplexresume.tex` | yes |
 | `results/`, `snapshots/`, `logs/`, `*.wav` | Run outputs, rendered audio, snapshot files | no (`.gitignore`) |
 
-The rendered interviews (`results/audio/interview_v1.wav`, `interview_v1.probe.wav`, `interview_v1.timed.yaml`, and the same three files for `interview_v1_norecap`) are git-ignored. It is created with `scripts/render_tts.py` (see [07-reproduce.md](07-reproduce.md)).
+The rendered interviews (`results/audio/interview_v1.wav`, `interview_v1.probe.wav`, `interview_v1.timed.yaml`, and the same three files for `interview_v1_norecap`) are committed to the repository. They were created with Kokoro 0.9.4 by `scripts/render_tts.py` (see [07-reproduce.md](07-reproduce.md)).
 
 ---
 

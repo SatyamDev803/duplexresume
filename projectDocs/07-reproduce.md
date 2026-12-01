@@ -68,12 +68,12 @@ Every `modal ...` command below can be written as `uv run --extra modal modal ..
 
 ## 4. Render the candidate voice with Kokoro
 
-The experiments do not read `scripts/interview_v1.yaml` directly. They read the timed script, `results/audio/interview_v1.timed.yaml`, and its WAV file, both of which this step creates. Because `results/` is git-ignored, every fresh clone must render them.
+The experiments do not read `scripts/interview_v1.yaml` directly. They read the timed script, `results/audio/interview_v1.timed.yaml`, and its WAV file. The files used in every experiment are committed in `results/audio/`, so a fresh clone can skip this step; render again only to change the script or the voice.
 
 Kokoro requires newer versions of `huggingface-hub` and `safetensors` than PersonaPlex pins, so it must run in a separate, temporary environment and never in the project environment:
 
 ```bash
-PYTHONPATH=src uv run --isolated --no-project --python 3.12 --with kokoro --with "torch>=2.6" --with pyyaml \
+PYTHONPATH=src uv run --isolated --no-project --python 3.12 --with kokoro==0.9.4 --with "torch>=2.6" --with pyyaml \
     python scripts/render_tts.py scripts/interview_v1.yaml
 ```
 
@@ -85,12 +85,12 @@ The command writes:
 | `results/audio/interview_v1.probe.wav` | The age-sweep recall question followed by 12 s of silence |
 | `results/audio/interview_v1.timed.yaml` | The script with `start_s`/`end_s` per turn and `probe_end_s` |
 
-The script then prints each target and its boundary, and exits with code 1 if a probe turn does not follow the boundary nearest 60 s and 200 s, or if an age-sweep point has no turn boundary within 10 s. In the original render the boundaries were 65.75, 114.725, 145.975, 206.5 and 238.5 s ([05-experiments.md](05-experiments.md#4-disconnect-boundaries)). A different Kokoro version may produce slightly different times, so compare your `timed.yaml` with the table in 05 before starting GPU jobs.
+The script then prints each target and its boundary, and exits with code 1 if a probe turn does not follow the boundary nearest 60 s and 200 s, or if an age-sweep point has no turn boundary within 10 s. In the original render the boundaries were 65.75, 114.725, 145.975, 206.5 and 238.5 s ([05-experiments.md](05-experiments.md#4-disconnect-boundaries)). The original render used Kokoro 0.9.4, pinned in the commands above. A different version may produce slightly different times, so compare your `timed.yaml` with the committed one before starting GPU jobs.
 
 The recap ablation uses a second script, [`../scripts/interview_v1_norecap.yaml`](../scripts/interview_v1_norecap.yaml), which differs only in turn 5 ([05-experiments.md](05-experiments.md#the-recap-ablation-script)). Render it the same way:
 
 ```bash
-PYTHONPATH=src uv run --isolated --no-project --python 3.12 --with kokoro --with "torch>=2.6" --with pyyaml \
+PYTHONPATH=src uv run --isolated --no-project --python 3.12 --with kokoro==0.9.4 --with "torch>=2.6" --with pyyaml \
     python scripts/render_tts.py scripts/interview_v1_norecap.yaml
 ```
 

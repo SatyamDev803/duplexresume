@@ -8,7 +8,7 @@ function; the experiment runner saves each run as it finishes and resumes on ret
 One-time setup:
     modal setup                                   # account and card
     modal secret create huggingface-secret HF_TOKEN=<token>   # after accepting the licence
-    # render the user's voice first, so results/audio/ exists locally
+    # results/audio/ (the rendered user voice) is in the repository; re-render only to change it
 
 Runs:
     modal run modal_app.py::smoke                 # ~2 h on an A100 40GB
@@ -63,7 +63,7 @@ image = (
     .add_local_dir(LOCAL / "scripts", f"{ROOT}/scripts")
     .add_local_dir(LOCAL / "experiments", f"{ROOT}/experiments")
 )
-if (LOCAL / "results" / "audio").exists():  # the rendered interview (git-ignored)
+if (LOCAL / "results" / "audio").exists():  # the rendered interview (committed)
     image = image.add_local_dir(LOCAL / "results" / "audio", f"{ROOT}/results/audio")
 
 app = modal.App(APP_NAME, image=image)

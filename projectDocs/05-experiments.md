@@ -51,7 +51,7 @@ All five facts are therefore stated by 44.1 s of script time. The comment in the
 
 ### All turns with rendered times
 
-Times come from the rendered, timed script (`results/audio/interview_v1.timed.yaml`, git-ignored, produced by the TTS step below). `start_s` is the time at which the candidate starts speaking and `end_s` the time at which they stop; the reply window follows.
+Times come from the rendered, timed script (`results/audio/interview_v1.timed.yaml`, committed to the repository and produced by the TTS step below). `start_s` is the time at which the candidate starts speaking and `end_s` the time at which they stop; the reply window follows.
 
 | # | Candidate says | start_s | end_s | reply window (s) |
 |---|---|---|---|---|
