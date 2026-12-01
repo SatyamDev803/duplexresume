@@ -1,6 +1,7 @@
 # duplexresume
 
 [![tests](https://github.com/SatyamDev803/duplexresume/actions/workflows/tests.yml/badge.svg)](https://github.com/SatyamDev803/duplexresume/actions/workflows/tests.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24713103.svg)](https://doi.org/10.5281/zenodo.24713103)
 
 duplexresume saves the streaming state of a full-duplex speech model when a client
 disconnects and restores it exactly when the same session reconnects. This repository
@@ -196,6 +197,7 @@ Author: Satyam Sharma, [ORCID 0009-0007-3603-2978](https://orcid.org/0009-0007-3
   author = {Sharma, Satyam},
   year   = {2026},
   note   = {Preprint},
+  doi    = {10.5281/zenodo.24713103},
   url    = {https://github.com/SatyamDev803/duplexresume}
 }
 ```
