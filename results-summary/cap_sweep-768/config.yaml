@@ -1,0 +1,17 @@
+name: cap_sweep-768
+script: /root/duplexresume/results/audio/interview_v1.timed.yaml
+max_pinned_frames: 768
+seeds:
+- 1
+- 2
+- 3
+disconnect_at_s:
+- 200.0
+gap_s: 5.0
+modes:
+- none
+- text
+probe: false
+gpu_usd_per_s: null
+pace: 1.0
+mode_seeds: {}

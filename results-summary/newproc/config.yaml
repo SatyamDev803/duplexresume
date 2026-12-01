@@ -1,0 +1,20 @@
+name: newproc
+script: /root/duplexresume/results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds:
+- 1
+- 2
+- 3
+- 4
+- 5
+disconnect_at_s:
+- 60.0
+- 200.0
+gap_s: 5.0
+modes:
+- restore-disk
+- restore-disk-newproc
+probe: false
+gpu_usd_per_s: 0.000583
+pace: 1.0
+mode_seeds: {}

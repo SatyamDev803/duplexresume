@@ -1,0 +1,21 @@
+name: age_sweep_late
+script: /root/duplexresume/results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds:
+- 6
+- 7
+- 8
+- 9
+- 10
+disconnect_at_s:
+- 200.0
+- 240.0
+gap_s: 5.0
+modes:
+- none
+- text
+- restore-gpu
+probe: true
+gpu_usd_per_s: 0.000583
+pace: 1.0
+mode_seeds: {}
