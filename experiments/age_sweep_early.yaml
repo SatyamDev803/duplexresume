@@ -1,0 +1,15 @@
+# Five more seeds at the three early age-sweep points, so that every boundary has ten seeds
+# (seeds 1 to 5 are in age_sweep.yaml, 6 to 10 at the late points in age_sweep_late.yaml).
+# Same script, probe and settings as age_sweep.yaml. fresh is left out: it recalled nothing
+# at every point.
+# 3 points x 3 modes x 5 seeds = 45 runs, about 2.3 A100 hours at pace 1.
+name: age_sweep_early
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [6, 7, 8, 9, 10]
+disconnect_at_s: [60, 120, 150]
+gap_s: 5
+modes: [none, text, restore-gpu]
+probe: true
+# Assumed GPU price for the summary's cost column (A100 40GB, about $2.10 per hour).
+gpu_usd_per_s: 0.000583

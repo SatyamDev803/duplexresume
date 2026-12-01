@@ -1,0 +1,17 @@
+# Recap ablation: tests the explanation in the paper's Section VI-A that recall at 206.5 s
+# survives only because the model's own recap after the 65.75 s turn restates the facts.
+# The variant script replaces that recap request with a question about the role. If the
+# explanation holds, recall for none and restore at ~206 s falls well below the original
+# script's (0.56 and 0.44), while text replay is unaffected; at ~146 s, where the facts are
+# still inside the window, recall should not change.
+# 2 points x 3 modes x 5 seeds = 30 runs, about 1.5 A100 hours at pace 1.
+name: recap_ablation
+script: ../results/audio/interview_v1_norecap.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3, 4, 5]
+disconnect_at_s: [150, 200]
+gap_s: 5
+modes: [none, text, restore-gpu]
+probe: true
+# Assumed GPU price for the summary's cost column (A100 40GB, about $2.10 per hour).
+gpu_usd_per_s: 0.000583
