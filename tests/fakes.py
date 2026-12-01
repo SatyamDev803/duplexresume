@@ -11,7 +11,9 @@ paths it takes on the GPU:
 - an object whose asdict() is empty, like CUDAGraphed;
 - an Optional tensor that is None after a reset and replaced every frame, like the conv
   padding state inside Mimi;
-- state in a child module, so names nest (lm_model.attn), and a bfloat16 cache.
+- state in a child module, so names nest (lm_model.attn), and a bfloat16 cache;
+- optionally (pin_kv=True) moshi's own PinnedRingKVCache, pinned after the system prompt
+  as LMGen does with pin_system_prompt=True, for the hybrid reconnect.
 
 Each fake owns a parameter because set_streaming_state_inplace reads the device from
 next(module.parameters()).
@@ -29,6 +31,8 @@ from pathlib import Path
 import numpy as np
 import torch
 from moshi.modules.streaming import StreamingContainer, StreamingModule
+from moshi.modules.transformer import PinnedRingKVCache
+from moshi.utils.compile import no_compile
 
 from duplexresume.bundle import ModelBundle
 from duplexresume.script import Fact, Script, Turn
@@ -110,7 +114,7 @@ class _FakeRingKVCache:
 
 @dataclass
 class _FakeAttnState:
-    kv_cache: _FakeRingKVCache
+    kv_cache: _FakeRingKVCache | PinnedRingKVCache
     offset: torch.Tensor
     offset_cpu: int = 0
 
@@ -121,14 +125,24 @@ class _FakeAttnState:
 
 
 class _FakeAttention(StreamingModule[_FakeAttnState]):
-    """Sliding-window memory: a ring of `capacity` frames, like the LM's KV cache."""
+    """Sliding-window memory: a ring of `capacity` frames, like the LM's KV cache. With
+    `pin_max` > 0 the ring is moshi's PinnedRingKVCache (one head; key = value = the row)."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, pin_max: int = 0) -> None:
         super().__init__()
         self.capacity = capacity
+        self.pin_max = pin_max
 
     def _init_streaming_state(self, batch_size: int) -> _FakeAttnState:
-        return _FakeAttnState(_FakeRingKVCache(self.capacity), torch.zeros(1, dtype=torch.long))
+        kv: _FakeRingKVCache | PinnedRingKVCache
+        if self.pin_max:
+            kv = PinnedRingKVCache(
+                1, 1, FEATURES, self.capacity, max_pinned=self.pin_max, max_period=10_000.0,
+                device=torch.device("cpu"), dtype=torch.bfloat16,
+            )
+        else:
+            kv = _FakeRingKVCache(self.capacity)
+        return _FakeAttnState(kv, torch.zeros(1, dtype=torch.long))
 
     def _state(self) -> _FakeAttnState:
         if self._streaming_state is None:
@@ -137,29 +151,35 @@ class _FakeAttention(StreamingModule[_FakeAttnState]):
 
     def write(self, row: torch.Tensor) -> None:
         state = self._state()
-        slot = int(state.kv_cache.end_offset.item()) % self.capacity
-        state.kv_cache.cache[0, slot].copy_(row)
-        state.kv_cache.end_offset.add_(1)
+        if isinstance(state.kv_cache, PinnedRingKVCache):
+            entry = row.view(1, 1, 1, FEATURES)
+            with no_compile():
+                state.kv_cache.complete(entry, entry)
+        else:
+            slot = int(state.kv_cache.end_offset.item()) % self.capacity
+            state.kv_cache.cache[0, slot].copy_(row)
+            state.kv_cache.end_offset.add_(1)
         state.offset.add_(1)
         state.offset_cpu += 1
 
     def mix(self) -> torch.Tensor:
         """[FEATURES] long summary of the valid slots, weighted by slot position."""
         kv = self._state().kv_cache
+        rows = kv.cache[1, 0, 0] if isinstance(kv, PinnedRingKVCache) else kv.cache[0]
         slots = torch.arange(self.capacity)
         weights = (slots + 1) * (slots < kv.end_offset)
-        return (kv.cache[0].float() * weights[:, None]).sum(dim=0).long()
+        return (rows.float() * weights[:, None]).sum(dim=0).long()
 
 
 class _FakeLMModel(StreamingContainer):
     """Like moshi's LMModel: a StreamingContainer whose child holds the KV cache."""
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, pin_max: int = 0) -> None:
         super().__init__()
         self.dep_q = 8
         self.context = capacity
         self.anchor = _anchor()
-        self.attn = _FakeAttention(capacity)
+        self.attn = _FakeAttention(capacity, pin_max)
 
 
 class _FakeGraphed:
@@ -189,9 +209,12 @@ class FakeLMGen(StreamingModule[_FakeLMGenState]):
         voice_prompt_s: float = 2.0,
         max_pinned_frames: int | None = None,
         prefill_delay_s: float = 0.0,
+        pin_kv: bool = False,
     ) -> None:
         super().__init__()
-        self.lm_model = _FakeLMModel(capacity)
+        if pin_kv and max_pinned_frames is None:
+            raise ValueError("pin_kv needs max_pinned_frames")
+        self.lm_model = _FakeLMModel(capacity, max_pinned_frames if pin_kv else 0)
         self.voice_prompt_s = voice_prompt_s
         self.max_pinned_frames = max_pinned_frames
         self.prefill_delay_s = prefill_delay_s  # lets tests drop the client mid-prefill
@@ -247,7 +270,7 @@ class FakeLMGen(StreamingModule[_FakeLMGenState]):
         """Like LMGen with prefill_system_prompt=True: one liveness check, then the whole
         prompt (voice, silence, text, silence) goes into memory without using the RNG.
         Like pin_system_prompt=True, a prompt over max_pinned_frames raises ValueError
-        after it was written."""
+        after it was written; with pin_kv the prompt is then pinned in the cache."""
         if is_alive is not None and not await is_alive():
             return
         if self.prefill_delay_s:
@@ -266,6 +289,9 @@ class FakeLMGen(StreamingModule[_FakeLMGenState]):
                 f"Cannot pin {len(rows)} frames: at most {self.max_pinned_frames} can be pinned "
                 "(raise max_pinned / --max-pinned-frames)."
             )
+        kv = self.lm_model.attn._state().kv_cache
+        if isinstance(kv, PinnedRingKVCache):
+            kv.pin(len(rows))
 
 
 class FakeTokenizer:

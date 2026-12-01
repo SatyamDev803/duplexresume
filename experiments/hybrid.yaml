@@ -1,0 +1,17 @@
+# Hybrid reconnect: restore the exact state (no re-greeting) and pin the fact summary
+# text replay uses into the restored session's pinned prompt (facts survive the window).
+# Same script, probe and settings as age_sweep.yaml. At 60 s the window has not wrapped,
+# so the server does a plain restore (hybrid_applied false); at 200 and 240 s it splices.
+# The restore-gpu and text controls for these seeds and points are in age_sweep.yaml,
+# age_sweep_late.yaml and age_sweep_early.yaml, so they are not repeated here.
+# 3 points x 10 seeds = 30 runs.
+name: hybrid
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+disconnect_at_s: [60, 200, 240]
+gap_s: 5
+modes: [hybrid-gpu]
+probe: true
+# Assumed GPU price for the summary's cost column (A100 40GB, about $2.10 per hour).
+gpu_usd_per_s: 0.000583

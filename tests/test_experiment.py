@@ -228,6 +228,17 @@ def test_age_sweep_config():
     assert len(expand(sweep)) == 90  # 5 points x (5 none + 3 fresh + 5 text + 5 restore-gpu)
 
 
+def test_hybrid_config():
+    repo = Path(__file__).resolve().parents[1]
+    cfg = load_config(repo / "experiments" / "hybrid.yaml")
+    age = load_config(repo / "experiments" / "age_sweep.yaml")
+    assert cfg.modes == ["hybrid-gpu"] and cfg.probe is True
+    assert cfg.seeds == list(range(1, 11)) and cfg.disconnect_at_s == [60, 200, 240]
+    assert (cfg.script, cfg.max_pinned_frames, cfg.gap_s) == (age.script, age.max_pinned_frames, age.gap_s)
+    assert cfg.gpu_usd_per_s is not None
+    assert len(expand(cfg)) == 30
+
+
 async def test_run_matrix_passes_probe(tmp_path: Path, monkeypatch):
     plans = []
 

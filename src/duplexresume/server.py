@@ -5,10 +5,12 @@ parameters, wire protocol, one-session-at-a-time lock and receive/model/send loo
 import moshi.server itself: it calls main() at import time.
 
 Added on top:
-- query parameters `session_id`, `resume` (fresh | restore) and `tier` (gpu | cpu | disk);
+- query parameters `session_id`, `resume` (fresh | restore | hybrid) and `tier` (gpu | cpu | disk);
 - message kind 0x03: a UTF-8 JSON event (`restored`, or `error` followed by a close);
 - on disconnect after the handshake, the session's state is captured to `tier` and kept
   in the session store; `resume=restore` loads it instead of running the system prompt;
+- `resume=hybrid` restores it too and, once facts can have left the sliding window, pins
+  the request's text prompt (role and facts) in place of the saved one (see hybrid.py);
 - a JSONL metrics log: one `saved` line per save, one `session_end` line per session.
 """
 
@@ -22,6 +24,7 @@ import random
 import re
 import statistics
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -33,7 +36,8 @@ import torch
 from aiohttp import web
 
 from duplexresume.bundle import ModelBundle
-from duplexresume.prompt import fingerprint, wrap_with_system_tags
+from duplexresume.hybrid import copy_prefix, pinned_caches, ring_layout, splice_all, sync
+from duplexresume.prompt import fingerprint, voice_fingerprint, wrap_with_system_tags
 from duplexresume.session_store import SessionEntry, SessionStore, valid_session_id
 from duplexresume.snapshot import TIERS, Tier, capture, load_snapshot, restore
 
@@ -45,6 +49,9 @@ KIND_TEXT = b"\x02"
 KIND_EVENT = b"\x03"
 FRAME_BUDGET_MS = 80.0
 _VOICE_FILE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+IsAlive = Callable[[], Awaitable[bool]]
+# What a hybrid reconnect adds to the `restored` event (and to its session_end line).
+HYBRID_FIELDS = ("hybrid_applied", "pinned_frames_before", "pinned_frames_after", "ring_dropped", "hybrid_ms")
 
 
 class RequestError(Exception):
@@ -60,7 +67,7 @@ class ChatRequest:
     voice_prompt_path: str  # what LMGen loads
     seed: int | None
     session_id: str | None
-    resume: str  # "fresh" | "restore"
+    resume: str  # "fresh" | "restore" | "hybrid"
     tier: Tier
     precision: str = "bf16"  # "bf16" (exact) | "fp8" (KV caches stored as float8, lossy)
 
@@ -142,9 +149,9 @@ class SessionServer:
         resume = query.get("resume", "fresh")
         tier = query.get("tier", "gpu")
         precision = query.get("precision", "bf16")
-        if resume not in ("fresh", "restore") or tier not in TIERS or precision not in ("bf16", "fp8"):
+        if resume not in ("fresh", "restore", "hybrid") or tier not in TIERS or precision not in ("bf16", "fp8"):
             raise RequestError("invalid_request")
-        if resume == "restore" and session_id is None:
+        if resume in ("restore", "hybrid") and session_id is None:
             raise RequestError("invalid_request")
         try:
             seed = int(query["seed"]) if query.get("seed") else None
@@ -192,7 +199,7 @@ class SessionServer:
             return True
 
         restored: dict[str, Any] | None = None
-        if chat.resume == "restore":
+        if chat.resume in ("restore", "hybrid"):
             assert chat.session_id is not None
             entry = self.store.get(chat.session_id)
             source = "memory"
@@ -202,7 +209,7 @@ class SessionServer:
             if entry is None:
                 await self._fail(ws, "session_not_found")
                 return
-            if entry.fingerprint != fp:
+            if not self._matches(entry, chat, fp):
                 await self._fail(ws, "prompt_mismatch")
                 return
             restore_ms = restore(bundle.modules(), entry.snapshot)
@@ -216,21 +223,17 @@ class SessionServer:
                 "source": source,
                 "lock_wait_ms": lock_wait_ms,
             }
+            if chat.resume == "hybrid":
+                hybrid = await self._hybrid(ws, chat, entry, is_alive)
+                if hybrid is None:
+                    return
+                restored["restore_ms"] += hybrid.pop("restore_ms")
+                restored.update(hybrid)
         else:
             if chat.seed is not None and chat.seed != -1:
                 seed_all(chat.seed)
-            self._load_prompts(chat)
-            for module in bundle.modules().values():
-                module.reset_streaming()
-            try:
-                await bundle.lm_gen.step_system_prompts_async(bundle.mimi, is_alive=is_alive)
-            except ValueError as error:
-                if "--max-pinned-frames" not in str(error):
-                    raise
-                log.info("system prompt over the pinned cap: %s", error)
-                await self._fail(ws, "prompt_too_long")
+            if not await self._system_prompt(ws, chat, is_alive):
                 return
-            bundle.mimi.reset_streaming()
 
         if not await is_alive():
             log.info("client left before the handshake; nothing saved")
@@ -246,7 +249,67 @@ class SessionServer:
             # and the event loop must keep accepting connections meanwhile (a reconnect then
             # waits on the lock, and that wait is measured and reported).
             await asyncio.to_thread(self._save, chat, fp, live)
-        self._metric(self._session_end(chat, live))
+        self._metric(self._session_end(chat, live, restored))
+
+    def _matches(self, entry: SessionEntry, chat: ChatRequest, fp: str) -> bool:
+        """restore: every fingerprinted setting is the same. hybrid: all but the text
+        prompt, which it replaces; a snapshot saved without that check value never matches."""
+        if chat.resume != "hybrid":
+            return entry.fingerprint == fp
+        saved = entry.snapshot.info.get("voice_fingerprint")
+        return saved == voice_fingerprint(chat.voice_prompt, self.max_pinned_frames)
+
+    async def _system_prompt(self, ws: web.WebSocketResponse, chat: ChatRequest, is_alive: IsAlive) -> bool:
+        """Load the request's prompts, reset every module and run the system prompt. False
+        if the prompt is over the pinned cap (the client was told: prompt_too_long)."""
+        bundle = self.bundle
+        self._load_prompts(chat)
+        for module in bundle.modules().values():
+            module.reset_streaming()
+        try:
+            await bundle.lm_gen.step_system_prompts_async(bundle.mimi, is_alive=is_alive)
+        except ValueError as error:
+            if "--max-pinned-frames" not in str(error):
+                raise
+            log.info("system prompt over the pinned cap: %s", error)
+            await self._fail(ws, "prompt_too_long")
+            return False
+        bundle.mimi.reset_streaming()
+        return True
+
+    async def _hybrid(
+        self, ws: web.WebSocketResponse, chat: ChatRequest, entry: SessionEntry, is_alive: IsAlive
+    ) -> dict[str, Any] | None:
+        """After the restore of `entry`: if the window has wrapped, run the request's system
+        prompt the fresh way, copy out each layer's new pinned prefix, restore again and
+        splice the prefix in. Returns the `restored` event's hybrid fields (restore_ms is
+        the second restore's), or None if the connection was closed or rejected."""
+        bundle = self.bundle
+        before = ring_layout(pinned_caches(bundle.lm_gen))
+        pinned = 0 if before is None else before.pinned
+        if before is None or not before.wrapped:  # nothing has aged out: the restore is exact
+            return {
+                "restore_ms": 0.0, "hybrid_applied": False, "pinned_frames_before": pinned,
+                "pinned_frames_after": pinned, "ring_dropped": 0, "hybrid_ms": 0.0,
+            }
+        start = time.perf_counter()
+        if not await self._system_prompt(ws, chat, is_alive):
+            return None
+        if not await is_alive():  # the client left during the prefill
+            return None
+        prefixes = [copy_prefix(cache) for cache in pinned_caches(bundle.lm_gen)]
+        sync(pinned_caches(bundle.lm_gen))
+        prefill_ms = (time.perf_counter() - start) * 1000
+        restore_ms = restore(bundle.modules(), entry.snapshot)
+        dropped, splice_ms = splice_all(pinned_caches(bundle.lm_gen), prefixes)
+        return {
+            "restore_ms": restore_ms,
+            "hybrid_applied": True,
+            "pinned_frames_before": pinned,
+            "pinned_frames_after": prefixes[0].frames,
+            "ring_dropped": dropped,
+            "hybrid_ms": prefill_ms + splice_ms,
+        }
 
     def _load_prompts(self, chat: ChatRequest) -> None:
         lm_gen = self.bundle.lm_gen
@@ -357,7 +420,11 @@ class SessionServer:
                 disk_dir=self.snapshot_dir,
                 name=chat.session_id,
                 fp8=chat.precision == "fp8",
-                info={"frames_seen": frames_seen, "saved_at": saved_at},
+                info={
+                    "frames_seen": frames_seen,
+                    "saved_at": saved_at,
+                    "voice_fingerprint": voice_fingerprint(chat.voice_prompt, self.max_pinned_frames),
+                },
             )
         except Exception as error:  # noqa: BLE001 - any failure: the old snapshot is no longer safe
             # A disk save rewrites the previous snapshot's files in place, so the earlier
@@ -395,9 +462,14 @@ class SessionServer:
             return None
         return SessionEntry(snap, snap.fingerprint, int(snap.info.get("frames_seen", 0)), saved_at=saved_at)
 
-    def _session_end(self, chat: ChatRequest, live: _Live) -> dict[str, Any]:
+    def _session_end(
+        self, chat: ChatRequest, live: _Live, restored: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         steps = live.step_ms
         ordered = sorted(steps)
+        extra = {}
+        if chat.resume == "hybrid" and restored is not None:
+            extra = {"hybrid": {k: restored[k] for k in HYBRID_FIELDS}}
         return {
             "type": "session_end",
             "session_id": chat.session_id,
@@ -407,6 +479,7 @@ class SessionServer:
             "step_ms_p95": ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))] if steps else None,
             "step_ms_max": ordered[-1] if steps else None,
             "steps_over_80ms": sum(1 for s in steps if s > FRAME_BUDGET_MS),
+            **extra,
         }
 
     async def _fail(self, ws: web.WebSocketResponse, code: str) -> None:

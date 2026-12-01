@@ -1,4 +1,4 @@
-"""System-prompt budget and the resume prompt used by the `text` recovery mode.
+"""System-prompt budget and the resume prompts used by the `text` and `hybrid-gpu` modes.
 
 PersonaPlex pins the system prompt in memory, up to `max_pinned_frames` frames, and
 raises an error above that. A resume prompt (role, questions already asked, facts so far)
@@ -65,6 +65,15 @@ def build_resume_prompt(role_prompt: str, questions_asked: list[str], facts_summ
     return "\n".join(parts)
 
 
+def build_hybrid_prompt(role_prompt: str, facts_summary: str) -> str:
+    """Role prompt, then the facts, worded as in build_resume_prompt. No questions and no
+    "do not greet again": the hybrid restores the dialogue state, which already holds them."""
+    parts = [role_prompt.strip()]
+    if facts_summary.strip():
+        parts.append("What the candidate told you: " + facts_summary.strip())
+    return "\n".join(parts)
+
+
 def check_budget(prompt: str, tokenizer: Tokenizer, voice_prompt_s: float, max_pinned_frames: int) -> int:
     """Frames `prompt` takes once the server wraps it in <system> tags; raises PromptTooLong
     above the cap."""
@@ -78,4 +87,11 @@ def check_budget(prompt: str, tokenizer: Tokenizer, voice_prompt_s: float, max_p
 def fingerprint(voice_prompt: str, text_prompt: str, max_pinned_frames: int) -> str:
     """sha256 of the settings a restored state depends on; differs if any of them does."""
     payload = json.dumps([voice_prompt, text_prompt, max_pinned_frames], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def voice_fingerprint(voice_prompt: str, max_pinned_frames: int) -> str:
+    """sha256 of the settings a hybrid reconnect must share with the saved session: all of
+    `fingerprint` except the text prompt, which the hybrid replaces by design."""
+    payload = json.dumps([voice_prompt, max_pinned_frames], ensure_ascii=False)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()

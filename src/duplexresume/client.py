@@ -19,19 +19,23 @@ import aiohttp
 import numpy as np
 import sphn
 
-from duplexresume.prompt import build_resume_prompt, extract_questions
+from duplexresume.prompt import build_hybrid_prompt, build_resume_prompt, extract_questions
 from duplexresume.script import Script, facts_summary, turn_at
 from duplexresume.wav import read_wav, write_wav
 
 Mode = Literal[
     "none", "fresh", "text", "restore-gpu", "restore-cpu", "restore-disk", "restore-cpu-fp8",
-    "restore-disk-newproc",
+    "restore-disk-newproc", "hybrid-gpu",
 ]
 MODES: tuple[Mode, ...] = (
     "none", "fresh", "text", "restore-gpu", "restore-cpu", "restore-disk", "restore-cpu-fp8",
-    "restore-disk-newproc",
+    "restore-disk-newproc", "hybrid-gpu",
 )
 NEWPROC = "restore-disk-newproc"
+# Modes whose first connection is saved under the run's session ID and resumed from it.
+SAVED_PREFIXES = ("restore-", "hybrid-")
+# What the server adds to the `restored` event for resume=hybrid (server.HYBRID_FIELDS).
+HYBRID_FIELDS = ("hybrid_applied", "pinned_frames_before", "pinned_frames_after", "ring_dropped", "hybrid_ms")
 # Errors that mean the server is down or stuck, not a result of the run (server error
 # events such as prompt_too_long are results). The runner must not record these as done.
 INFRA_ERRORS = ("connect_failed", "handshake_timeout", "closed", "server_closed")
@@ -77,18 +81,23 @@ class RunRecord:
     restart_ms: float | None = None  # restore-disk-newproc: server restart during the gap
     restore_source: str | None = None  # "memory" or "disk-cold", from the server
     lock_wait_ms: float | None = None  # reconnect time spent waiting for the previous save
+    # hybrid-* only: the server's hybrid fields (hybrid_applied, pinned_frames_before, ...).
+    hybrid: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
         data["model_wav"] = str(self.model_wav)
+        if data["hybrid"] is None:  # the other modes' records keep their exact shape
+            del data["hybrid"]
         return data
 
 
 def snapshot_params(mode: str) -> dict[str, str]:
-    """Server query parameters for a restore-* mode: "restore-cpu-fp8" -> tier cpu, fp8."""
+    """Server query parameters for a restore-* or hybrid-* mode: "restore-cpu-fp8" -> tier
+    cpu, fp8; "hybrid-gpu" -> tier gpu, bf16."""
     parts = mode.split("-")
-    if parts[0] != "restore" or len(parts) not in (2, 3):
-        raise ValueError(f"not a restore mode: {mode!r}")
+    if parts[0] not in ("restore", "hybrid") or len(parts) not in (2, 3):
+        raise ValueError(f"not a restore or hybrid mode: {mode!r}")
     precision = parts[2] if len(parts) == 3 and parts[2] != "newproc" else "bf16"
     return {"tier": parts[1], "precision": precision}
 
@@ -164,7 +173,8 @@ async def run_session(
     restart: Restart | None = None,
 ) -> RunRecord:
     """Play `script`, disconnecting per `plan`. pace 1 = real time; 0 = as fast as possible
-    (tests). The server decides whether a prompt fits the pinned cap (prompt_too_long)."""
+    (tests). The server decides whether a prompt fits the pinned cap (prompt_too_long).
+    restore-disk-newproc needs `restart`."""
     if script.audio_path is None:
         raise ValueError("the script has no rendered audio; run the TTS step first")
     if plan.mode not in MODES:
@@ -203,14 +213,14 @@ async def run_session(
 
     base = {"text_prompt": script.role_prompt, "voice_prompt": script.voice_prompt, "seed": str(seed)}
     first_params = dict(base)
-    if plan.mode.startswith("restore-"):
+    if plan.mode.startswith(SAVED_PREFIXES):
         first_params.update(session_id=rid, **snapshot_params(plan.mode))
 
     errors: list[str] = []
     conns: list[_Conn] = []
     record_fields: dict[str, Any] = {
         "reconnect_ms": None, "first_audio_ms": None, "restore_ms": None, "snapshot_bytes": None,
-        "restart_ms": None, "restore_source": None, "lock_wait_ms": None,
+        "restart_ms": None, "restore_source": None, "lock_wait_ms": None, "hybrid": None,
     }
 
     async with aiohttp.ClientSession() as http:
@@ -278,7 +288,7 @@ async def run_session(
                     assert again.handshake_at is not None
                     record_fields["reconnect_ms"] = (again.handshake_at - started) * 1000
                     restored = next((e for e in again.events if e.get("type") == "restored"), None)
-                    if restored is None and plan.mode.startswith("restore-"):
+                    if restored is None and plan.mode.startswith(SAVED_PREFIXES):
                         await asyncio.sleep(0.05)
                         restored = next((e for e in again.events if e.get("type") == "restored"), None)
                     if restored is not None:
@@ -286,6 +296,8 @@ async def run_session(
                         record_fields["snapshot_bytes"] = restored["snapshot_bytes"]
                         record_fields["restore_source"] = restored.get("source")
                         record_fields["lock_wait_ms"] = restored.get("lock_wait_ms")
+                        if "hybrid_applied" in restored:
+                            record_fields["hybrid"] = {k: restored[k] for k in HYBRID_FIELDS}
                     await stream(again, tail, boundary)
                     if again.first_audio_at is not None:
                         record_fields["first_audio_ms"] = (again.first_audio_at - again.handshake_at) * 1000
@@ -320,4 +332,7 @@ def _reconnect_params(
         spoken = "".join(piece for _, piece in before.text)
         prompt = build_resume_prompt(script.role_prompt, extract_questions(spoken), facts_summary(script, k))
         return {**base, "text_prompt": prompt}
+    if mode.startswith("hybrid-"):
+        prompt = build_hybrid_prompt(script.role_prompt, facts_summary(script, k))
+        return {**base, "text_prompt": prompt, "session_id": rid, "resume": "hybrid", **snapshot_params(mode)}
     return {**base, "session_id": rid, "resume": "restore", **snapshot_params(mode)}

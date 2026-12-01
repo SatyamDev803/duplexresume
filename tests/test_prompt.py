@@ -5,11 +5,13 @@ import pytest
 from fakes import FakeTokenizer
 from duplexresume.prompt import (
     PromptTooLong,
+    build_hybrid_prompt,
     build_resume_prompt,
     check_budget,
     extract_questions,
     fingerprint,
     prompt_frames,
+    voice_fingerprint,
     wrap_with_system_tags,
 )
 
@@ -49,6 +51,23 @@ def test_build_resume_prompt_without_questions_or_facts():
     assert "Questions already asked:" not in prompt
     assert "What the candidate told you:" not in prompt
     assert prompt.endswith("Continue the interview; do not greet again.")
+
+
+def test_build_hybrid_prompt_is_role_then_facts_only():
+    prompt = build_hybrid_prompt(" You interview backend engineers. ", "name: Arjun. notice period: 45 days.")
+    assert prompt == (
+        "You interview backend engineers.\n"
+        "What the candidate told you: name: Arjun. notice period: 45 days."
+    )
+    assert "Questions already asked" not in prompt and "greet" not in prompt
+    assert build_hybrid_prompt("Role.", "  ") == "Role."
+
+
+def test_voice_fingerprint_ignores_text_prompt_only():
+    assert voice_fingerprint("NATF2.pt", 512) == voice_fingerprint("NATF2.pt", 512)
+    assert voice_fingerprint("NATF2.pt", 512) != voice_fingerprint("NATF1.pt", 512)
+    assert voice_fingerprint("NATF2.pt", 512) != voice_fingerprint("NATF2.pt", 256)
+    assert voice_fingerprint("NATF2.pt", 512) != fingerprint("NATF2.pt", "", 512)
 
 
 def test_wrap_with_system_tags_matches_personaplex():
