@@ -1,0 +1,20 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      # Exact versions from uv.lock. The tests run the server, client and snapshot code
+      # against fake modules (tests/fakes.py), so no GPU or model weights are needed.
+      - run: uv sync --frozen --extra dev
+      - run: uv run --frozen pytest -q

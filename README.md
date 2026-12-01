@@ -1,5 +1,7 @@
 # duplexresume
 
+[![tests](https://github.com/SatyamDev803/duplexresume/actions/workflows/tests.yml/badge.svg)](https://github.com/SatyamDev803/duplexresume/actions/workflows/tests.yml)
+
 duplexresume saves the streaming state of a full-duplex speech model when a client
 disconnects and restores it exactly when the same session reconnects. This repository
 contains the implementation, the experiments that compare restore with text replay, and
