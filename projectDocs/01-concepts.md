@@ -371,7 +371,7 @@ optimization; here it is the only record of the dialogue.
 The two recoveries fail under complementary conditions. Restore keeps the dialogue state but
 cannot recover facts that have left the attention window; text replay keeps the facts but resets
 the dialogue. The hybrid combines them: it restores the exact state and splices a fact summary
-into the pinned prompt (Section 7). In the experiments it recalled as much as text replay after
+into the pinned prompt (Section 7). In the experiments its recall did not differ significantly from text replay after
 the window had wrapped, without any re-greeting, at a reconnect cost of about 0.5 s (paper,
 Sections V-G and VI-B).
 

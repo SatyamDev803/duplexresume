@@ -229,7 +229,7 @@ The age sweep has ten seeds per boundary, from three files that share the script
 | Probe | yes: the probe clip immediately after the boundary, after which the run ends | yes | yes |
 | Runs | 5 × (5 + 3 + 5 + 5) = **90** | 3 × 3 × 5 = **45** | 2 × 3 × 5 = **30** |
 
-`fresh` is left out of the two later files because it recalled nothing at any boundary with seeds 1 to 5. All three ran on 80 GB A100 cards (paper, Section IV-E). The comment in `age_sweep_late.yaml` quotes the five-seed result that motivated it (text replay 0.52 against restore 0.08 at 238.5 s); with ten seeds the values are 0.56 and 0.08 ([06-results.md](06-results.md#4-age-sweep-165-runs-ten-seeds-per-boundary)).
+`fresh` is left out of the two later files because it recalled nothing at any boundary with seeds 1 to 5. All three ran on 80 GB A100 cards (paper, Section IV-E). The comment in `age_sweep_late.yaml` quotes the five-seed result that motivated it (text replay 0.52 against restore 0.08 at 238.5 s); with ten seeds the values are 0.56 and 0.08, and seeds 6 to 10 alone give 0.60 and 0.08 (p = 0.087; [06-results.md](06-results.md#4-age-sweep-165-runs-ten-seeds-per-boundary)).
 
 The comment in `age_sweep.yaml` predicted that the crossover, the boundary beyond which text replay recalls more than restore, would lie near `(2048 − pinned prompt frames) / 12.5` s, "about 123 s at the 512-frame cap". That prediction assumed a pinned prompt that fills the entire 512-frame cap. The prompt occupied 121 frames, as the cache reports, which gives a sliding window of about 154 s, and the crossover was observed between 207 and 239 s ([06-results.md](06-results.md#6-the-crossover-between-207-and-239-s)).
 

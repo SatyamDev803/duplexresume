@@ -19,8 +19,8 @@ Full-duplex speech models listen and speak simultaneously. NVIDIA PersonaPlex 7B
 [weights](https://huggingface.co/nvidia/personaplex-7b-v1)), a fine-tuned
 [Moshi (Défossez et al., 2024)](projectDocs/10-references.md#moshi) model, holds the
 conversation in the KV cache of a transformer over a sliding window of 80 ms audio frames.
-When a connection is interrupted, serving systems typically discard this cache, open a new
-session, and place a text summary of the conversation in its prompt, in the manner of
+When a connection is interrupted, a serving system that ties the session to the connection
+loses this cache, and a simple recovery is to open a new session and place a text summary of the conversation in its prompt, in the manner of
 summary-based dialogue memory ([Wang et al., 2023](projectDocs/10-references.md#recsum);
 [MemGPT (Packer et al., 2023)](projectDocs/10-references.md#memgpt)). This resets the
 model's dialogue state.
