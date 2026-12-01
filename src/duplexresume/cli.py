@@ -31,6 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--max-sessions", type=int, default=4)
     parser.add_argument("--session-ttl-s", type=float, default=900.0)
+    parser.add_argument(
+        "--no-save", action="store_true",
+        help="never save sessions: a standby that only restores snapshots another server wrote to --snapshot-dir",
+    )
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
@@ -45,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
         max_pinned_frames=args.max_pinned_frames,
         metrics_log=args.metrics_log,
         voice_prompt_dir=Path(voices),
+        save_sessions=not args.no_save,
     )
     torch.set_grad_enabled(False)  # the model only runs inference
     web.run_app(server.make_app(), host=args.host, port=args.port)

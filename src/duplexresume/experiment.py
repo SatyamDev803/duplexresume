@@ -31,7 +31,8 @@ import yaml
 
 import duplexresume
 from duplexresume.client import (
-    MODES, NEWPROC, DisconnectPlan, Restart, RunRecord, is_infra_error, run_id, run_session,
+    MODES, NEWPROC, REMOTE, DisconnectPlan, Relocate, Restart, RunRecord, is_infra_error, run_id,
+    run_session,
 )
 from duplexresume.prompt import extract_questions
 from duplexresume.score import recall, regreeted, repeated_questions
@@ -208,15 +209,20 @@ async def run_matrix(
     pace: float | None = None,
     on_run_done: Callable[[], None] | None = None,
     restart: Restart | None = None,
+    relocate: Relocate | None = None,
 ) -> Path:
     """`restart` restarts the server (needed by restore-disk-newproc; see client.Restart).
-    `pace` overrides the config's pace; the pace used is saved in config.yaml, so a resume
-    at a different pace raises ConfigMismatch instead of mixing paces in one table."""
+    `relocate` hands the session to a server on another machine and returns its URL
+    (needed by restore-disk-remote; see client.Relocate). `pace` overrides the config's
+    pace; the pace used is saved in config.yaml, so a resume at a different pace raises
+    ConfigMismatch instead of mixing paces in one table."""
     if pace is not None:
         cfg = replace(cfg, pace=pace)
     validate(cfg)
     if NEWPROC in cfg.modes and restart is None:
         raise ValueError(f"{NEWPROC} needs a restart hook that restarts the server")
+    if REMOTE in cfg.modes and relocate is None:
+        raise ValueError(f"{REMOTE} needs a relocate hook that returns another server's URL")
     results_dir = Path(results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
     _claim(results_dir, cfg)
@@ -224,6 +230,7 @@ async def run_matrix(
         _write_atomic(results_dir / "env.json", json.dumps(env_info(), indent=1))
     finished = _finished_runs(results_dir / "runs.jsonl")
     script = load_script(cfg.script)
+    hooks: dict[str, dict[str, Any]] = {NEWPROC: {"restart": restart}, REMOTE: {"relocate": relocate}}
 
     for run in expand(cfg):
         if run.run_id in finished:
@@ -232,7 +239,7 @@ async def run_matrix(
         if out.exists():
             shutil.rmtree(out)  # a run that started but never got its line
         plan = DisconnectPlan(at_s=run.at_s, gap_s=cfg.gap_s, mode=run.mode, probe=cfg.probe)  # type: ignore[arg-type]
-        extra = {"restart": restart} if run.mode == NEWPROC else {}
+        extra = hooks.get(run.mode, {})
         record = await run_session(base_url, script, plan, run.seed, out, pace=cfg.pace, **extra)
         infra = [e for e in record.errors if is_infra_error(e)]
         if infra:
@@ -345,7 +352,7 @@ def summarize(results_dir: Path) -> str:
     if rate is not None:
         # GPU time one reconnect holds the (single-session) server: the reconnect itself,
         # minus waiting for the previous session's save, plus the server restart for
-        # restore-disk-newproc.
+        # restore-disk-newproc or the relocation for restore-disk-remote.
         header += " $ per 1k reconnects |"
         columns += 1
     rows = [header, "|" + "---|" * columns]
@@ -377,7 +384,10 @@ def summarize(results_dir: Path) -> str:
 
 def _cost(runs: list[dict[str, Any]], usd_per_s: float) -> str:
     seconds = _median([
-        (r["reconnect_ms"] - (r.get("lock_wait_ms") or 0.0) + (r.get("restart_ms") or 0.0)) / 1000
+        (
+            r["reconnect_ms"] - (r.get("lock_wait_ms") or 0.0)
+            + (r.get("restart_ms") or 0.0) + (r.get("relocate_ms") or 0.0)
+        ) / 1000
         for r in runs if r["reconnect_ms"] is not None
     ])
     return "-" if seconds is None else f"{seconds * usd_per_s * 1000:.2f}"

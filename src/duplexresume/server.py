@@ -12,6 +12,8 @@ Added on top:
 - `resume=hybrid` restores it too and, once facts can have left the sliding window, pins
   the request's text prompt (role and facts) in place of the saved one (see hybrid.py);
 - a JSONL metrics log: one `saved` line per save, one `session_end` line per session.
+- `save_sessions=False` (CLI `--no-save`): a standby that restores sessions another
+  server saved to a shared snapshot directory and never writes there itself.
 """
 
 from __future__ import annotations
@@ -105,6 +107,7 @@ class SessionServer:
         max_pinned_frames: int,
         metrics_log: Path | None = None,
         voice_prompt_dir: Path | None = None,
+        save_sessions: bool = True,
     ) -> None:
         self.bundle = bundle
         self.store = store
@@ -112,6 +115,9 @@ class SessionServer:
         self.max_pinned_frames = max_pinned_frames
         self.metrics_log = metrics_log
         self.voice_prompt_dir = voice_prompt_dir
+        # False for a standby server: it only reads snapshots (cold, from snapshot_dir) that
+        # another server wrote, and leaves that directory as it found it.
+        self.save_sessions = save_sessions
         self.lock = asyncio.Lock()
         self._sessions: set[asyncio.Task[None]] = set()
 
@@ -244,7 +250,7 @@ class SessionServer:
 
         await self._stream(live)
 
-        if chat.session_id is not None:
+        if chat.session_id is not None and self.save_sessions:
             # In a worker thread, still under the session lock: a disk save can take seconds,
             # and the event loop must keep accepting connections meanwhile (a reconnect then
             # waits on the lock, and that wait is measured and reported).

@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestServer
 from fakes import make_fake_bundle, make_test_script
 from duplexresume.bundle import ModelBundle
 from duplexresume.client import DisconnectPlan, run_id, run_session, snapshot_params
+from duplexresume.experiment import saved_since
 from duplexresume.script import Script
 from duplexresume.server import SessionServer
 from duplexresume.session_store import SessionStore
@@ -34,12 +35,14 @@ class Live:
     server: SessionServer
 
 
-async def _live(tmp_path: Path, **lm_kwargs) -> AsyncIterator[Live]:
+async def _live(
+    tmp_path: Path, metrics: str = "metrics.jsonl", save_sessions: bool = True, **lm_kwargs
+) -> AsyncIterator[Live]:
     pin = lm_kwargs.pop("cap", None)
     bundle = make_fake_bundle(**({"max_pinned_frames": pin} if pin else {}), **lm_kwargs)
     server = SessionServer(
         bundle, SessionStore(), tmp_path / "snaps", max_pinned_frames=pin or 512,
-        metrics_log=tmp_path / "metrics.jsonl",
+        metrics_log=tmp_path / metrics, save_sessions=save_sessions,
     )
     test_server = TestServer(server.make_app())
     await test_server.start_server()
@@ -181,4 +184,70 @@ async def test_client_newproc_restart_between_connections(live: Live, tmp_path: 
 async def test_client_newproc_needs_restart_hook(live: Live, tmp_path: Path):
     plan = DisconnectPlan(at_s=6.0, gap_s=0.1, mode="restore-disk-newproc")
     with pytest.raises(ValueError, match="restart"):
+        await run_session(live.url, _script(tmp_path), plan, seed=1, out_dir=tmp_path / "r", pace=0)
+
+
+def _metrics(path: Path) -> list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_remote_mode_is_disk_tier():
+    assert snapshot_params("restore-disk-remote") == {"tier": "disk", "precision": "bf16"}
+
+
+async def test_client_remote_continues_on_second_server(live: Live, tmp_path: Path):
+    """restore-disk-remote: the relocate hook waits for the first server's save and returns
+    a second server's URL. That server (its own model, empty store, never saves) cold-loads
+    the snapshot from the shared directory, and the session goes on exactly as a restore on
+    the first server would."""
+    script = _script(tmp_path)
+    control = await run_session(
+        live.url, script, DisconnectPlan(at_s=6.0, gap_s=0.1, mode="restore-disk"), seed=1,
+        out_dir=tmp_path / "control", pace=0,
+    )
+    async for standby in _live(tmp_path, metrics="standby.jsonl", save_sessions=False):
+        relocated: list[str] = []
+
+        async def relocate(session_id: str) -> str:
+            for _ in range(500):
+                if saved_since(tmp_path / "metrics.jsonl", session_id, since=0.0):
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError("the session was never saved")
+            relocated.append(session_id)
+            return standby.url
+
+        plan = DisconnectPlan(at_s=6.0, gap_s=0.1, mode="restore-disk-remote")
+        record = await run_session(
+            live.url, script, plan, seed=1, out_dir=tmp_path / "run", pace=0, relocate=relocate
+        )
+        for _ in range(500):  # the session ends on the server after the client hangs up
+            if _metrics(tmp_path / "standby.jsonl"):
+                break
+            await asyncio.sleep(0.01)
+        assert len(standby.server.store) == 0  # it restored without saving anything
+
+    assert record.errors == [] and control.errors == []
+    assert relocated == [record.run_id]
+    assert record.relocate_ms is not None and record.relocate_ms >= 0
+    assert record.restart_ms is None
+    assert record.restore_source == "disk-cold"
+    assert record.restore_ms is not None and record.snapshot_bytes == control.snapshot_bytes
+    assert [piece for _, piece in record.text_after] == [piece for _, piece in control.text_after]
+
+    first = [m for m in _metrics(tmp_path / "metrics.jsonl") if m.get("session_id") == record.run_id]
+    second = _metrics(tmp_path / "standby.jsonl")
+    assert [(m["type"], m.get("resume")) for m in first] == [("saved", None), ("session_end", "fresh")]
+    assert [(m["type"], m.get("resume")) for m in second] == [("session_end", "restore")]
+    assert second[0]["session_id"] == record.run_id and second[0]["steps"] > 0
+
+    line = json.loads((tmp_path / "run" / "record.json").read_text())
+    assert line["relocate_ms"] == record.relocate_ms
+    assert "relocate_ms" not in json.loads((tmp_path / "control" / "record.json").read_text())
+
+
+async def test_client_remote_needs_relocate_hook(live: Live, tmp_path: Path):
+    plan = DisconnectPlan(at_s=6.0, gap_s=0.1, mode="restore-disk-remote")
+    with pytest.raises(ValueError, match="relocate"):
         await run_session(live.url, _script(tmp_path), plan, seed=1, out_dir=tmp_path / "r", pace=0)

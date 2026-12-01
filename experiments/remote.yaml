@@ -1,0 +1,15 @@
+# Restore on a different machine: during the gap the session's disk snapshot
+# is committed to the Modal Volume, a standby server in a second container (another GPU
+# machine, already loaded) reloads the Volume, and the client reconnects to that server,
+# which cold-loads the snapshot. Compared with restore-disk on the same machine; in this
+# experiment both modes save their snapshots to the Volume. 2 modes x 2 points x 5 seeds =
+# 20 runs; the standby's GPU is billed for the whole experiment.
+name: remote
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [1, 2, 3, 4, 5]
+disconnect_at_s: [60, 200]
+gap_s: 5
+modes: [restore-disk, restore-disk-remote]
+# Assumed GPU price for the summary's cost column (A100 40GB, about $2.10 per hour).
+gpu_usd_per_s: 0.000583

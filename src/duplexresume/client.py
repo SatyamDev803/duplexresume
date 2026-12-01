@@ -25,13 +25,14 @@ from duplexresume.wav import read_wav, write_wav
 
 Mode = Literal[
     "none", "fresh", "text", "restore-gpu", "restore-cpu", "restore-disk", "restore-cpu-fp8",
-    "restore-disk-newproc", "hybrid-gpu",
+    "restore-disk-newproc", "hybrid-gpu", "restore-disk-remote",
 ]
 MODES: tuple[Mode, ...] = (
     "none", "fresh", "text", "restore-gpu", "restore-cpu", "restore-disk", "restore-cpu-fp8",
-    "restore-disk-newproc", "hybrid-gpu",
+    "restore-disk-newproc", "hybrid-gpu", "restore-disk-remote",
 )
 NEWPROC = "restore-disk-newproc"
+REMOTE = "restore-disk-remote"
 # Modes whose first connection is saved under the run's session ID and resumed from it.
 SAVED_PREFIXES = ("restore-", "hybrid-")
 # What the server adds to the `restored` event for resume=hybrid (server.HYBRID_FIELDS).
@@ -46,6 +47,9 @@ def is_infra_error(error: str) -> bool:
 # restart(session_id): returns once the old server process has finished saving session_id
 # and a new process accepts connections. Killing it earlier would lose or tear the save.
 Restart = Callable[[str], Awaitable[None]]
+# relocate(session_id): returns the URL of a server on another machine once that server can
+# restore session_id from the snapshot this server saved to storage both of them share.
+Relocate = Callable[[str], Awaitable[str]]
 SAMPLE_RATE = 24000
 FRAME = 1920  # 80 ms at 24 kHz
 FRAME_S = FRAME / SAMPLE_RATE
@@ -83,22 +87,26 @@ class RunRecord:
     lock_wait_ms: float | None = None  # reconnect time spent waiting for the previous save
     # hybrid-* only: the server's hybrid fields (hybrid_applied, pinned_frames_before, ...).
     hybrid: dict[str, Any] | None = None
+    # restore-disk-remote only: from the start of the relocate hook until the other server
+    # is ready to restore the session (wait for the save, share it, make it visible there).
+    relocate_ms: float | None = None
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
         data["model_wav"] = str(self.model_wav)
-        if data["hybrid"] is None:  # the other modes' records keep their exact shape
-            del data["hybrid"]
+        for key in ("hybrid", "relocate_ms"):  # the other modes' records keep their exact shape
+            if data[key] is None:
+                del data[key]
         return data
 
 
 def snapshot_params(mode: str) -> dict[str, str]:
     """Server query parameters for a restore-* or hybrid-* mode: "restore-cpu-fp8" -> tier
-    cpu, fp8; "hybrid-gpu" -> tier gpu, bf16."""
+    cpu, fp8; "hybrid-gpu" -> tier gpu, bf16; "restore-disk-remote" -> tier disk, bf16."""
     parts = mode.split("-")
     if parts[0] not in ("restore", "hybrid") or len(parts) not in (2, 3):
         raise ValueError(f"not a restore or hybrid mode: {mode!r}")
-    precision = parts[2] if len(parts) == 3 and parts[2] != "newproc" else "bf16"
+    precision = parts[2] if len(parts) == 3 and parts[2] not in ("newproc", "remote") else "bf16"
     return {"tier": parts[1], "precision": precision}
 
 
@@ -171,16 +179,20 @@ async def run_session(
     out_dir: Path,
     pace: float = 1.0,
     restart: Restart | None = None,
+    relocate: Relocate | None = None,
 ) -> RunRecord:
     """Play `script`, disconnecting per `plan`. pace 1 = real time; 0 = as fast as possible
     (tests). The server decides whether a prompt fits the pinned cap (prompt_too_long).
-    restore-disk-newproc needs `restart`."""
+    restore-disk-newproc needs `restart`; restore-disk-remote needs `relocate`, and its
+    reconnect goes to the URL that returns (the next run starts on `base_url` again)."""
     if script.audio_path is None:
         raise ValueError("the script has no rendered audio; run the TTS step first")
     if plan.mode not in MODES:
         raise ValueError(f"unknown mode: {plan.mode!r}")
     if plan.mode == NEWPROC and restart is None:
         raise ValueError(f"{NEWPROC} needs a restart hook that restarts the server")
+    if plan.mode == REMOTE and relocate is None:
+        raise ValueError(f"{REMOTE} needs a relocate hook that returns another server's URL")
     audio, sample_rate = read_wav(script.audio_path)
     if sample_rate != SAMPLE_RATE:
         raise ValueError(f"script audio is {sample_rate} Hz; expected {SAMPLE_RATE}")
@@ -221,14 +233,17 @@ async def run_session(
     record_fields: dict[str, Any] = {
         "reconnect_ms": None, "first_audio_ms": None, "restore_ms": None, "snapshot_bytes": None,
         "restart_ms": None, "restore_source": None, "lock_wait_ms": None, "hybrid": None,
+        "relocate_ms": None,
     }
 
     async with aiohttp.ClientSession() as http:
 
-        async def connect(params: dict[str, str]) -> tuple[_Conn | None, asyncio.Task[None] | None, float]:
+        async def connect(
+            params: dict[str, str], url: str = base_url
+        ) -> tuple[_Conn | None, asyncio.Task[None] | None, float]:
             start = time.perf_counter()
             try:
-                ws = await http.ws_connect(base_url, params=params, max_msg_size=0)
+                ws = await http.ws_connect(url, params=params, max_msg_size=0)
             except aiohttp.ClientError as error:
                 errors.append(f"connect_failed: {error}")
                 return None, None, start
@@ -276,14 +291,19 @@ async def run_session(
             await hang_up(conn, task)
             if k is not None and not errors:
                 gap_start = time.perf_counter()
+                reconnect_url = base_url
                 if plan.mode == NEWPROC:
                     assert restart is not None
                     await restart(rid)
                     record_fields["restart_ms"] = (time.perf_counter() - gap_start) * 1000
-                # The gap is at least gap_s; a restart that takes longer makes it longer.
+                elif plan.mode == REMOTE:
+                    assert relocate is not None
+                    reconnect_url = await relocate(rid)
+                    record_fields["relocate_ms"] = (time.perf_counter() - gap_start) * 1000
+                # The gap is at least gap_s; a restart or relocation that takes longer makes it longer.
                 await asyncio.sleep(max(0.0, plan.gap_s * pace - (time.perf_counter() - gap_start)))
                 params = _reconnect_params(plan.mode, base, rid, script, k, conn)
-                again, again_task, started = await connect(params)
+                again, again_task, started = await connect(params, reconnect_url)
                 if again is not None and again_task is not None:
                     assert again.handshake_at is not None
                     record_fields["reconnect_ms"] = (again.handshake_at - started) * 1000

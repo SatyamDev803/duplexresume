@@ -63,12 +63,14 @@ def stub_runs(monkeypatch):
     executed: _Executed = _Executed()
     executed.paces = []
 
-    async def fake_run_session(base_url, script, plan, seed, out_dir, pace=1.0, restart=None):
+    async def fake_run_session(base_url, script, plan, seed, out_dir, pace=1.0, restart=None, relocate=None):
         rid = f"{plan.mode}-{int(round(plan.at_s)):03d}-s{seed}"
         executed.append(rid)
         executed.paces.append(pace)
         if restart is not None:
             await restart(rid)
+        if relocate is not None:
+            await relocate(rid)
         out_dir.mkdir(parents=True, exist_ok=True)
         restore = plan.mode.startswith("restore")
         return RunRecord(
@@ -81,6 +83,7 @@ def stub_runs(monkeypatch):
             text_after=[(6.5, " Arjun, 45 days")] if plan.mode != "none" else [],
             errors=[], model_wav=out_dir / "model.wav",
             restart_ms=4000.0 if restart is not None else None,
+            relocate_ms=3000.0 if relocate is not None else None,
         )
 
     monkeypatch.setattr(experiment, "run_session", fake_run_session)
@@ -310,6 +313,40 @@ async def test_summarize_cost_per_1k_reconnects(tmp_path: Path, stub_runs):
     assert cells["restore-disk-newproc"] == "4.01"  # (0.012 + 4.0) s x $0.001 x 1000
 
 
+async def test_run_matrix_passes_relocate_only_to_remote(tmp_path: Path, stub_runs):
+    relocated: list[str] = []
+
+    async def relocate(session_id: str) -> str:
+        relocated.append(session_id)
+        return "ws://standby"
+
+    cfg = _config(tmp_path, modes=["restore-disk", "restore-disk-remote"])
+    out = await run_matrix(cfg, "ws://unused", tmp_path / "results", pace=0, relocate=relocate)
+    assert relocated == ["restore-disk-remote-006-s1"]
+    lines = {line["mode"]: line for line in _lines(out)}
+    assert lines["restore-disk-remote"]["relocate_ms"] == 3000.0
+    assert "relocate_ms" not in lines["restore-disk"]  # other modes keep their exact shape
+
+
+async def test_run_matrix_remote_without_relocate_fails_early(tmp_path: Path, stub_runs):
+    cfg = _config(tmp_path, modes=["restore-disk-remote"])
+    with pytest.raises(ValueError, match="relocate"):
+        await run_matrix(cfg, "ws://unused", tmp_path / "results", pace=0)
+    assert stub_runs == []
+
+
+async def test_summarize_cost_counts_relocation(tmp_path: Path, stub_runs):
+    async def relocate(session_id: str) -> str:
+        return "ws://standby"
+
+    # $0.001 per GPU second. Stub: reconnect 12 ms; remote adds a 3000 ms relocation.
+    cfg = _config(tmp_path, modes=["restore-disk", "restore-disk-remote"], gpu_usd_per_s=0.001)
+    table = summarize(await run_matrix(cfg, "ws://unused", tmp_path / "results", pace=0, relocate=relocate))
+    cells = {row.strip("|").split("|")[0].strip(): row.rstrip(" |").rsplit("|", 1)[1].strip()
+             for row in table.splitlines()[2:]}
+    assert cells == {"restore-disk": "0.01", "restore-disk-remote": "3.01"}  # (0.012 + 3.0) s x $0.001 x 1000
+
+
 async def test_summarize_cost_blank_without_rate(tmp_path: Path, stub_runs):
     out = await run_matrix(_config(tmp_path), "ws://unused", tmp_path / "results", pace=0)
     assert "$ per 1k reconnects" not in summarize(out)
@@ -335,6 +372,17 @@ def test_newproc_config():
     assert cfg.modes == ["restore-disk", "restore-disk-newproc"]
     assert len(expand(cfg)) == 20
     assert cfg.gpu_usd_per_s is not None
+
+
+def test_remote_config():
+    repo = Path(__file__).resolve().parents[1]
+    cfg = load_config(repo / "experiments" / "remote.yaml")
+    newproc = load_config(repo / "experiments" / "newproc.yaml")
+    assert cfg.modes == ["restore-disk", "restore-disk-remote"] and cfg.probe is False
+    assert (cfg.script, cfg.max_pinned_frames, cfg.gap_s) == (newproc.script, 512, 5.0)
+    assert cfg.seeds == [1, 2, 3, 4, 5] and cfg.disconnect_at_s == [60, 200]
+    assert cfg.gpu_usd_per_s is not None
+    assert len(expand(cfg)) == 20
 
 
 def _record_with(plan, seed, out_dir, errors, **extra) -> RunRecord:
