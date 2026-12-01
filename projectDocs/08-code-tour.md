@@ -1,6 +1,6 @@
 # 08. Code tour
 
-This is a guided walk through every file in duplexresume. The project saves the full streaming state of NVIDIA PersonaPlex 7B (a full-duplex speech model built on Kyutai Moshi) when a client's connection drops, and writes it back into the running model when the same session reconnects. A scripted, fictional job interview drives the model, and an experiment runner compares that restore against re-sending a text summary and against a fresh session. The tour goes module by module through `src/duplexresume/`, then the scripts, the Modal app, the experiment configs, `pyproject.toml` and the test suite. For each file it gives the purpose, the key types and functions with their signatures, how the file connects to the others, and the decisions that are not obvious from the code alone. It ends with a dependency map and a "where to change X" table. Read [01-concepts.md](01-concepts.md) first if terms like *ring KV cache* or *pinned prompt* are new; the [glossary in 09](09-faq-and-glossary.md#glossary) defines every term used here.
+This page documents every file in duplexresume. The project saves the complete streaming state of NVIDIA PersonaPlex 7B ([PersonaPlex (Roy et al., 2026)](10-references.md#personaplex)), a full-duplex speech model fine-tuned from Kyutai's Moshi ([Moshi (Défossez et al., 2024)](10-references.md#moshi)), when a client connection drops, and copies it back into the running model when the same session reconnects. A scripted, fictional job interview drives the model, and an experiment runner compares this restore with text replay (a new session whose prompt carries a summary of the conversation) and with a fresh session. The page covers the modules of `src/duplexresume/` in turn, followed by the scripts, the Modal app, the experiment configs, `pyproject.toml` and the test suite. For each file it gives the purpose, the principal types and functions with their signatures, the file's relation to the others, and the design decisions that the code alone does not make evident. It closes with a dependency map and a table of where to make common changes. [01-concepts.md](01-concepts.md) introduces terms such as *ring KV cache* and *pinned prompt*, and the [glossary in 09](09-faq-and-glossary.md#glossary) defines every term used here.
 
 **Contents**
 
@@ -30,7 +30,7 @@ This is a guided walk through every file in duplexresume. The project saves the 
 | [`paper/`](../paper/) | The preprint: [`duplexresume.pdf`](../paper/duplexresume.pdf) and its LaTeX source `duplexresume.tex` | yes |
 | `results/`, `snapshots/`, `logs/`, `*.wav` | Run outputs, rendered audio, snapshot files | no (`.gitignore`) |
 
-The rendered interview (`results/audio/interview_v1.wav`, `interview_v1.probe.wav`, `interview_v1.timed.yaml`) is git-ignored. You create it with `scripts/render_tts.py` (see [07-reproduce.md](07-reproduce.md)).
+The rendered interview (`results/audio/interview_v1.wav`, `interview_v1.probe.wav`, `interview_v1.timed.yaml`) is git-ignored. It is created with `scripts/render_tts.py` (see [07-reproduce.md](07-reproduce.md)).
 
 ---
 
@@ -38,9 +38,9 @@ The rendered interview (`results/audio/interview_v1.wav`, `interview_v1.probe.wa
 
 The package has three layers:
 
-- **Model side (GPU):** `bundle.py`, `models.py`, `cli.py`, `server.py`, `snapshot.py`, `session_store.py`. This is the session-restore server.
-- **Shared helpers:** `prompt.py` (system prompt rules and the resume prompt), `script.py` (the interview), `wav.py` (wav I/O).
-- **Experiment side (no GPU needed):** `tts.py` (render the candidate's voice, offline), `client.py` (play the interview and disconnect), `score.py` (text heuristics), `experiment.py` (run the matrix, resume after preemption, summarise).
+- The model side, which requires a GPU: `bundle.py`, `models.py`, `cli.py`, `server.py`, `snapshot.py` and `session_store.py`. Together they form the session-restore server.
+- Shared helpers: `prompt.py` (system prompt rules and the resume prompt), `script.py` (the interview) and `wav.py` (wav I/O).
+- The experiment side, which needs no GPU: `tts.py` (renders the candidate's voice offline), `client.py` (plays the interview and disconnects), `score.py` (text heuristics) and `experiment.py` (runs the matrix, resumes after preemption, and summarizes).
 
 ### 2.1 `__init__.py`
 
@@ -65,12 +65,12 @@ class ModelBundle:
     frames_seen() -> int                            # lm_gen._streaming_state.offset
 ```
 
-Why it matters:
+Notes:
 
-- `modules()` defines **what a session is**. Snapshot capture and restore iterate over exactly these three keys. If you add a stateful module to the server, add it here or it will not be saved.
-- The fields are typed `Any` so the same dataclass holds the real PersonaPlex objects and the CPU fakes in [`tests/fakes.py`](../tests/fakes.py).
-- `frames_seen()` reads LMGen's frame counter. It counts every frame since the last reset, **system prompt included**. The server reports it in `saved` and `restored` events, and the tests use it to check that a restore did not reset the model.
-- `other_mimi` encodes and decodes every frame but its output is unused. The server mirrors PersonaPlex's own handler, which keeps a second codec in step. Because it holds streaming state, it is saved and restored too.
+- `modules()` defines the contents of a session. Snapshot capture and restore iterate over exactly these three keys, so a stateful module added to the server must also be added here, or it will not be saved.
+- The fields are typed `Any` so that the same dataclass holds either the real PersonaPlex objects or the CPU fakes in [`tests/fakes.py`](../tests/fakes.py).
+- `frames_seen()` reads LMGen's frame counter, which counts every frame since the last reset, including the system prompt. The server reports it in `saved` and `restored` events, and the tests use it to check that a restore did not reset the model.
+- `other_mimi` encodes and decodes every frame, but its output is unused. The server follows PersonaPlex's own handler, which keeps a second codec in step. Because `other_mimi` holds streaming state, it is saved and restored as well.
 
 ### 2.3 `models.py`
 
@@ -84,12 +84,12 @@ Why it matters:
 
 `DEFAULT_REPO = "nvidia/personaplex-7b-v1"`. The repo is gated (NVIDIA Open Model License); `HF_TOKEN` must be set.
 
-Non-obvious decisions:
+Design decisions:
 
-- **It mirrors PersonaPlex's `moshi/server.py` without importing it.** That module calls `main()` at import time (it parses `sys.argv` and starts a server). Every place that needs something from it copies it instead (see also `prompt.wrap_with_system_tags`).
-- `LMGen` is built with `prefill_system_prompt=True`, `pin_system_prompt=True` and `max_pinned_frames`. Prefill computes the system prompt's KV entries in one pass; pinning keeps them in the ring cache for the whole conversation. A prompt longer than `max_pinned_frames` makes PersonaPlex raise `ValueError` (the server turns that into a `prompt_too_long` event).
-- `streaming_forever(1)`: batch size 1. One model serves one session at a time (see [09, "Why one session at a time?"](09-faq-and-glossary.md#why-does-the-server-run-one-session-at-a-time)).
-- `audio_silence_frame_cnt=int(0.5 * mimi.frame_rate)`: half a second of silence frames, as PersonaPlex sets it.
+- The module follows PersonaPlex's `moshi/server.py` without importing it, because that module calls `main()` at import time, parsing `sys.argv` and starting a server. Code that needs something from it keeps a copy instead (see also `prompt.wrap_with_system_tags`).
+- `LMGen` is built with `prefill_system_prompt=True`, `pin_system_prompt=True` and `max_pinned_frames`. Prefill computes the system prompt's KV entries in one pass, and pinning keeps them in the ring cache for the whole conversation, comparable to the attention sinks of [StreamingLLM (Xiao et al., 2024)](10-references.md#streamingllm). A prompt longer than `max_pinned_frames` makes PersonaPlex raise `ValueError`, which the server reports as a `prompt_too_long` event.
+- `streaming_forever(1)` sets batch size 1, so one model serves one session at a time (see [09, "Why one session at a time?"](09-faq-and-glossary.md#why-does-the-server-run-one-session-at-a-time)).
+- `audio_silence_frame_cnt=int(0.5 * mimi.frame_rate)` gives half a second of silence frames, the value PersonaPlex uses.
 
 ### 2.4 `cli.py`
 
@@ -165,14 +165,14 @@ SessionServer(bundle, store, snapshot_dir, max_pinned_frames, metrics_log=None, 
 The life of one connection:
 
 1. **`handle_chat`** accepts the websocket and parses the query. A bad request gets an `error` event (`invalid_session_id` or `invalid_request`) and a close.
-2. It starts **`_serve_locked`** as its own `asyncio` task and awaits it through `asyncio.shield`. *Why:* aiohttp cancels the handler when the client's connection drops, and that is exactly when the session must be saved. The shielded task survives the cancellation, and `self._sessions` keeps a reference until it ends.
-3. **`_serve_locked`** takes `self.lock` (one session at a time, as in PersonaPlex). The time spent waiting is passed on as `lock_wait_ms`. The same lock also makes a reconnect wait until the previous session's save has finished.
+2. It starts **`_serve_locked`** as its own `asyncio` task and awaits it through `asyncio.shield`. aiohttp cancels the handler when the client's connection drops, which is the moment at which the session must be saved; the shielded task survives the cancellation, and `self._sessions` holds a reference to it until it ends.
+3. **`_serve_locked`** acquires `self.lock` (one session at a time, as in PersonaPlex) and passes the time spent waiting on as `lock_wait_ms`. The same lock makes a reconnect wait until the previous session's save has finished.
 4. **`_serve`** computes the fingerprint (`prompt.fingerprint(voice_prompt, text_prompt, max_pinned_frames)`), then either:
    - **restore:** looks up the session in the store (`source="memory"`), or else on disk through `_load_cold` (`source="disk-cold"`). Unknown session: `session_not_found`. Fingerprint differs: `prompt_mismatch`. Otherwise `snapshot.restore(...)` and a `restored` event is prepared with `restore_ms`, `snapshot_bytes`, `tier`, `fp8`, `frames_seen`, `source` and `lock_wait_ms`;
    - **fresh:** seeds (unless `seed` is absent or `-1`), loads the voice and text prompts (`_load_prompts`), resets all three modules, runs `lm_gen.step_system_prompts_async(mimi, is_alive=...)`, and resets `mimi` again. A `ValueError` mentioning `--max-pinned-frames` becomes `prompt_too_long`.
 5. If the client already left (`is_alive()` is false), nothing is sent or saved. Otherwise it sends the handshake byte and then the `restored` event, if any.
 6. **`_stream`** runs PersonaPlex's three loops until the first one ends: `recv_loop` (Opus bytes into the reader), `model_loop` (cut PCM into 1920-sample frames, call `_step`, send text), `send_loop` (Opus bytes out).
-7. **`_save`** runs in a worker thread (`asyncio.to_thread`), still under the lock, if the request had a `session_id`. *Why a thread:* a disk save can take seconds, and the event loop must keep accepting connections meanwhile; a reconnect then waits on the lock and that wait is measured.
+7. **`_save`** runs in a worker thread (`asyncio.to_thread`), still holding the lock, if the request had a `session_id`. A disk save can take seconds, and running it in a thread lets the event loop continue to accept connections; a reconnect then waits on the lock, and that wait is measured.
 8. A `session_end` metric is written: step count, step time p50, p95, max and `steps_over_80ms`.
 
 Key private methods:
@@ -180,22 +180,22 @@ Key private methods:
 | Method | Notes |
 |---|---|
 | `_voice_prompt_path(name)` | With a `voice_prompt_dir`, accepts only a bare file name matching `[A-Za-z0-9_.-]{1,128}` that exists in that directory. Never a path the client chooses |
-| `_load_prompts(chat)` | Loads the voice prompt only if it changed (`.pt` files are precomputed embeddings: `load_voice_prompt_embeddings`). Sets `lm_gen.text_prompt_tokens` to the tokenised, `<system>`-wrapped text prompt |
-| `_step(live, chunk) -> str \| None` | One 80 ms frame: encode with both codecs, `lm_gen.step`, decode with both codecs, queue PCM for Opus, return the text piece. Text ids 0 and 3 are skipped; `▁` becomes a space. **It is synchronous on purpose:** a cancelled task can only stop between frames, so a saved state is always at a frame boundary |
-| `_save(chat, fp, live)` | Counts and logs the samples of a partial frame that are dropped, calls `snapshot.capture` with `info={"frames_seen", "saved_at"}`, stores a `SessionEntry`, writes a `saved` metric. **Any exception** pops the session (deleting its files) and writes `save_failed`: a disk save rewrites the previous snapshot's files in place, so the old entry cannot be trusted either |
+| `_load_prompts(chat)` | Loads the voice prompt only if it changed (`.pt` files are precomputed embeddings: `load_voice_prompt_embeddings`). Sets `lm_gen.text_prompt_tokens` to the tokenized, `<system>`-wrapped text prompt |
+| `_step(live, chunk) -> str \| None` | One 80 ms frame: encode with both codecs, `lm_gen.step`, decode with both codecs, queue PCM for Opus, return the text piece. Text ids 0 and 3 are skipped; `▁` becomes a space. The method is deliberately synchronous, so a cancelled task can stop only between frames and a saved state always lies at a frame boundary |
+| `_save(chat, fp, live)` | Counts and logs the samples of a partial frame that are dropped, calls `snapshot.capture` with `info={"frames_seen", "saved_at"}`, stores a `SessionEntry`, writes a `saved` metric. Any exception pops the session (deleting its files) and writes `save_failed`. The old entry is discarded too, because a disk save rewrites the previous snapshot's files in place and the old entry can no longer be trusted |
 | `_load_cold(session_id)` | `snapshot.load_snapshot(snapshot_dir / session_id)`. Applies the store's TTL using the wall-clock `saved_at` from the manifest. Used after a server restart, when the in-memory store is empty |
 | `_fail(ws, code)` | Sends an `error` event and closes |
 | `_metric(record)` | Appends one JSON line with a `t` timestamp, flushed and fsynced. `experiment.saved_since` reads these lines during a server restart |
 
 Notes:
 
-- **Restore skips `_load_prompts` and the seed.** The prompt is already inside the restored KV cache, and the RNG is restored from the snapshot.
-- **A session with a `session_id` is saved every time it ends**, including the session after a reconnect. The new save replaces the old entry.
-- **The tier and precision of the next save come from the current request**, not from the snapshot that was restored.
+- Restore skips `_load_prompts` and the seed, because the prompt is already contained in the restored KV cache and the RNG state is restored from the snapshot.
+- A session with a `session_id` is saved every time it ends, including after a reconnect, and the new save replaces the old entry.
+- The tier and precision of the next save are taken from the current request, not from the snapshot that was restored.
 
 ### 2.6 `snapshot.py`
 
-[`../src/duplexresume/snapshot.py`](../src/duplexresume/snapshot.py). Captures and restores PersonaPlex streaming state in three tiers. This is the core of the project; [04-snapshot-and-restore.md](04-snapshot-and-restore.md) explains the design at length.
+[`../src/duplexresume/snapshot.py`](../src/duplexresume/snapshot.py). Captures and restores PersonaPlex streaming state in three tiers. This module implements the method of the paper (Section III); [04-snapshot-and-restore.md](04-snapshot-and-restore.md) describes the design in detail. Text serving systems also retain and reload KV caches across GPU memory, host memory and disk ([CachedAttention (Gao et al., 2024)](10-references.md#cachedattention); [Mooncake (Qin et al., 2024)](10-references.md#mooncake)), but there the cache can be recomputed from the text history; here it cannot, and it must be restored into buffers captured by CUDA graphs.
 
 **Public API**
 
@@ -232,23 +232,23 @@ snapshot_files(snap) -> list[Path]               # files a disk snapshot owns (m
 
 1. Validates the tier, the name (`[A-Za-z0-9_-]{1,64}`, checked with `fullmatch` because `match` with `$` accepts a trailing newline) and that the disk tier has a `disk_dir`.
 2. Reads the CPU and CUDA RNG states.
-3. Disk tier: **deletes the old manifest first**, so a save that fails halfway leaves nothing that loads as a snapshot.
+3. Disk tier: deletes the old manifest first, so a save that fails halfway leaves nothing that loads as a snapshot.
 4. For each module: flattens its state with PersonaPlex's own `_flatten_streaming_state` into tensors and metadata, and finds its ring KV caches with `_rings`.
-5. For each tensor: if it is a ring cache that has **not wrapped** (`filled < capacity`), keeps only slots `[0, filled)` with `narrow` and records the full shape. If `fp8=True` and it is a ring cache, quantises it with `_to_fp8` (one scale per leading index, i.e. per head).
+5. For each tensor: if it is a ring cache that has not wrapped (`filled < capacity`), keeps only slots `[0, filled)` with `narrow` and records the full shape. If `fp8=True` and it is a ring cache, quantizes it with `_to_fp8` (one scale per leading index, i.e. per head).
 6. Stores the selected tensors by tier:
    - **gpu:** `clone()` on the same device;
    - **cpu:** `_to_host`: a pinned (page-locked) host buffer filled with a non-blocking copy;
    - **disk:** one `<stem>.<module>.safetensors` and one `<stem>.<module>.json` per module, each fsynced.
-7. Disk tier: writes `<stem>.extra.safetensors` (RNG states and fp8 scales), then `<stem>.manifest.json` **last**, through a temp file and `os.replace`.
-8. Synchronises the GPU (`_sync`) so the clock measures the copy, not its launch. Returns `(snapshot, elapsed_ms)`.
+7. Disk tier: writes `<stem>.extra.safetensors` (RNG states and fp8 scales), then `<stem>.manifest.json` last, through a temp file and `os.replace`.
+8. Synchronizes the GPU (`_sync`) so the clock measures the copy, not its launch. Returns `(snapshot, elapsed_ms)`.
 
 **How `restore` works**
 
 1. Checks that the module names match the snapshot (`SnapshotMismatch` otherwise).
-2. Builds a flat dict per module: from disk with PersonaPlex's `load_streaming_state`, or from `parts` staged onto the module's device with non-blocking copies. A **fresh dict per restore**, because PersonaPlex pops keys while it consumes them.
-3. **Checks everything before touching anything** (`_check`): same field names, same shape and dtype for every tensor (a trimmed cache is compared by its full shape at capture, so a ring of another capacity is rejected; an fp8 cache is allowed its own dtype). A failed check leaves the modules unchanged.
+2. Builds a flat dict per module: from disk with PersonaPlex's `load_streaming_state`, or from `parts` staged onto the module's device with non-blocking copies. A new dict is built for each restore, because PersonaPlex pops keys as it consumes them.
+3. Validates the whole snapshot before modifying any module (`_check`): same field names, same shape and dtype for every tensor (a trimmed cache is compared by its full shape at capture, so a ring of another capacity is rejected; an fp8 cache is allowed its own dtype). A failed check leaves the modules unchanged.
 4. For each module: `reset_streaming()` first, then `_write_partial` for trimmed or fp8 entries, then PersonaPlex's `set_streaming_state_inplace`.
-5. Restores the CPU and CUDA RNG states, synchronises, returns milliseconds.
+5. Restores the CPU and CUDA RNG states, synchronizes, returns milliseconds.
 
 **Non-obvious decisions**
 
@@ -257,7 +257,7 @@ snapshot_files(snap) -> list[Path]               # files a disk snapshot owns (m
 | **Restore copies into the existing tensors** (`set_streaming_state_inplace`), never replaces them | CUDA graphs captured those exact device buffers. Replacing a tensor would leave the graph reading stale memory |
 | **Only the filled slots of a ring cache are saved, until the ring wraps** | `RingKVCache` and `PinnedRingKVCache` treat slots `[0, end_offset)` as valid before the wrap and mask the rest. Restoring the filled slots into the same positions and leaving the stale remainder masked is exact. The snapshot then grows with the conversation instead of always being full size (218 MiB after 50 frames, 1183 MiB once the ring is full; [results-summary/smoke/graphs.json](../results-summary/smoke/graphs.json)) |
 | **`_rings` detects caches by duck typing** | Any object in a dataclass state field with a `cache` tensor, an `end_offset` tensor and an int `capacity` is a ring. If more than one dimension equals `capacity`, the slot dimension is ambiguous and the whole tensor is saved |
-| **`_write_partial` writes trimmed and fp8 entries itself** | PersonaPlex's in-place setter expects full-shape tensors of the live dtype. The code copies the partial or dequantised data into a `narrow` view of the live tensor, then hands PersonaPlex the live tensor itself, so its copy is a no-op onto itself |
+| **`_write_partial` writes trimmed and fp8 entries itself** | PersonaPlex's in-place setter expects full-shape tensors of the live dtype. The code copies the partial or dequantized data into a `narrow` view of the live tensor, then hands PersonaPlex the live tensor itself, so its copy is a no-op onto itself |
 | **Every module is reset before restore** | Some fields are `None` right after a reset (Mimi's padding state). PersonaPlex's in-place restore cannot copy `None` into an existing tensor, so a `None` captured field must be `None` again |
 | **RNG state is part of the snapshot** | LMGen samples tokens. With state and RNG restored, the next steps reproduce exactly (the fakes test that both are needed) |
 | **fp8 applies to ring caches only** | Every other tensor is always saved exactly. fp8 is e4m3 with a max of 448 and one scale per (key/value, batch, head) |
@@ -285,8 +285,8 @@ class SessionStore:
 ```
 
 - An `OrderedDict`, oldest first. `put` drops expired entries, replaces an entry with the same ID, then evicts the oldest until there is room.
-- **The store owns disk files.** Whenever an entry leaves (expired, evicted, replaced or popped), its snapshot files are deleted, so the snapshot directory never holds sessions the store has forgotten. When an entry is replaced, files that the new snapshot also uses (same session ID, same paths) are kept.
-- **No lock.** The server runs one session at a time and only touches the store from the event loop (the save thread runs under the session lock).
+- The store owns the disk files of its entries. Whenever an entry leaves (expired, evicted, replaced or popped), its snapshot files are deleted, so the snapshot directory never holds sessions that the store has forgotten. When an entry is replaced, files that the new snapshot also uses (same session ID, same paths) are kept.
+- The store has no lock of its own. The server runs one session at a time and accesses the store only from the event loop, and the save thread runs under the session lock.
 - The clock is injectable, so tests use a fake clock. Expiry is measured from the time of `put` on that clock; `_load_cold` in the server uses the wall-clock `saved_at` instead, because a new process has no monotonic reference.
 
 ### 2.8 `prompt.py`
@@ -299,12 +299,12 @@ class SessionStore:
 | `PROMPT_SILENCE_FRAMES` | `11` | Silence frames around the text prompt (PersonaPlex README formula) |
 | `wrap_with_system_tags` | `(text: str) -> str` | Copy of `moshi.server.wrap_with_system_tags` at `16419a2`: `"<system> {text} <system>"`, unchanged if already wrapped. Copied because importing `moshi.server` starts a server |
 | `prompt_frames` | `(voice_prompt_s: float, text_tokens: int) -> int` | `round(12.5 × voice seconds) + text tokens + 11` |
-| `extract_questions` | `(model_text: str) -> list[str]` | Sentences ending in `?`, whitespace-normalised, first occurrence kept (case-insensitive) |
+| `extract_questions` | `(model_text: str) -> list[str]` | Sentences ending in `?`, whitespace-normalized, first occurrence kept (case-insensitive) |
 | `build_resume_prompt` | `(role_prompt, questions_asked, facts_summary) -> str` | Role prompt, then `Questions already asked: ...`, then `What the candidate told you: ...`, then `Continue the interview; do not greet again.` |
 | `check_budget` | `(prompt, tokenizer, voice_prompt_s, max_pinned_frames) -> int` | Frames the wrapped prompt takes; raises `PromptTooLong` above the cap |
 | `fingerprint` | `(voice_prompt, text_prompt, max_pinned_frames) -> str` | sha256 of a JSON list of the three, so fields cannot run together (`"ab","c"` differs from `"a","bc"`) |
 
-Note: `check_budget`, `prompt_frames` and `PromptTooLong` are only used by the tests. At run time the **server** decides whether a prompt fits: PersonaPlex raises when pinning, and the server sends `prompt_too_long` (the client docstring says so).
+`check_budget`, `prompt_frames` and `PromptTooLong` are used only by the tests. At run time the server decides whether a prompt fits: PersonaPlex raises an error when pinning, and the server sends `prompt_too_long`, as the client docstring notes.
 
 ### 2.9 `script.py`
 
@@ -329,9 +329,9 @@ turn_at(script, target_s) -> int          # k: disconnect after turn k (boundary
 facts_summary(script, upto_turn) -> str   # "key: first accepted phrasing." for facts stated so far
 ```
 
-- A turn's **reply window** is the silence after it, when the interviewer (the model) talks.
-- `turn_at` picks the turn boundary **nearest** the target time (absolute distance), not the first one after it. With the rendered script, a 120 s target lands on the 114.725 s boundary and 240 s on 238.5 s (see [results-summary/age_sweep/runs.jsonl](../results-summary/age_sweep/runs.jsonl)).
-- `facts_summary` reads the facts **from the script**, so the `text` mode gets a perfect summary. That is a best case for the baseline, and the docstring says so.
+- A turn's reply window is the silence that follows it, during which the interviewer (the model) speaks.
+- `turn_at` selects the turn boundary nearest the target time by absolute distance, not the first boundary after it. With the rendered script, a 120 s target falls on the 114.725 s boundary and a 240 s target on 238.5 s (see [results-summary/age_sweep/runs.jsonl](../results-summary/age_sweep/runs.jsonl)).
+- `facts_summary` takes the facts from the script, so the `text` mode receives an accurate summary. This is a best case for the text-replay baseline (paper, Section III-C), as the docstring states.
 
 ### 2.10 `wav.py`
 
@@ -355,7 +355,7 @@ render_script(script, out_wav, synth) -> Script     # a copy with times, audio_p
 
 - Each turn is its speech followed by `reply_window_s` of silence. `start_s` and `end_s` are computed from sample counts. The input script is not changed (`dataclasses.replace`).
 - If the script has `probe_text`, the probe is rendered into its own `<stem>.probe.wav` (speech, then `probe_reply_window_s` of silence) and `probe_end_s` is set to the speech length.
-- **Kokoro is imported lazily inside `KokoroSynth`.** Kokoro needs newer `huggingface-hub` and `safetensors` than PersonaPlex pins, so it never goes into the project environment. The module itself imports only numpy, PyYAML and the standard library (through `script.py` and `wav.py`), so it runs in a throwaway `uv run --isolated` environment. Tests pass a stub synthesiser instead.
+- Kokoro is imported lazily inside `KokoroSynth`. It requires newer versions of `huggingface-hub` and `safetensors` than PersonaPlex pins, so it is never installed in the project environment. The module itself imports only numpy, PyYAML and the standard library (through `script.py` and `wav.py`), which allows it to run in a throwaway `uv run --isolated` environment. Tests pass a stub synthesizer instead.
 
 ### 2.12 `client.py`
 
@@ -397,7 +397,7 @@ async run_session(base_url, script, plan, seed, out_dir, pace=1.0, restart=None)
 
 **What `run_session` does**
 
-1. Reads the rendered script audio (must be 24 kHz) and computes the boundary: `k = turn_at(script, plan.at_s)`, `boundary_s = turns[k+1].start_s`, rounded to a whole frame. The boundary is computed for **every** mode, including `none`, so `none` is scored in the same window.
+1. Reads the rendered script audio (must be 24 kHz) and computes the boundary: `k = turn_at(script, plan.at_s)`, `boundary_s = turns[k+1].start_s`, rounded to a whole frame. The boundary is computed for every mode, including `none`, so that `none` is scored over the same window.
 2. `head` is the audio up to the boundary. `tail` is the rest of the script, or, in a probe run, the probe clip instead.
 3. **First connection:** `text_prompt` is the role prompt, `voice_prompt` and `seed` from the script and run. Restore modes also send `session_id=<run_id>`, `tier` and `precision` so the server saves into the right tier on disconnect.
 4. Streams `head` frame by frame at `pace`. For a disconnecting mode it then **drains**: waits until the server has been quiet for 0.25 s (at most 5 s), so the server answers the last frames before the hang-up.
@@ -410,16 +410,16 @@ async run_session(base_url, script, plan, seed, out_dir, pace=1.0, restart=None)
 8. Records `reconnect_ms` (connect start to handshake byte), and from the `restored` event `restore_ms`, `snapshot_bytes`, `restore_source` and `lock_wait_ms`. Streams `tail`, records `first_audio_ms` (handshake to the first audio message), hangs up.
 9. Writes `model.wav` (model audio from all connections) and `record.json` into `out_dir`.
 
-Non-obvious points:
+Notes:
 
-- **All record times are script time:** seconds of user audio sent so far (`sent × 0.08`). The model takes no steps during the gap because no audio arrives, so its clock is paused too. Text timestamps therefore line up across modes.
-- **`pace`**: 1 means real time, 0 means as fast as possible (tests). Pacing sleeps until `t0 + (j + 1) × 0.08 × pace`.
-- **Errors are strings.** A server `error` event code (for example `prompt_too_long`) is a *result*. `connect_failed`, `handshake_timeout`, `closed` and `server_closed` are *infrastructure* errors, and the runner refuses to record a run that has one.
-- The handshake wait is long (300 s) because it covers waiting on the server lock and the prompt prefill.
+- All record times are in script time, the number of seconds of user audio sent so far (`sent × 0.08`). The model takes no steps during the gap because no audio arrives, so its clock is paused as well, and text timestamps therefore align across modes.
+- `pace` is 1 for real time and 0 for as fast as possible (used in tests). Pacing sleeps until `t0 + (j + 1) × 0.08 × pace`.
+- Errors are recorded as strings. A server `error` event code (for example `prompt_too_long`) is treated as a result, whereas `connect_failed`, `handshake_timeout`, `closed` and `server_closed` are infrastructure errors, and the runner does not record a run that has one.
+- The handshake timeout is long (300 s) because it covers waiting on the server lock and the prompt prefill.
 
 ### 2.13 `score.py`
 
-[`../src/duplexresume/score.py`](../src/duplexresume/score.py). String heuristics on the model's text stream. The docstring is explicit: these are heuristics, not judgements, and transcripts are spot-checked by hand.
+[`../src/duplexresume/score.py`](../src/duplexresume/score.py). String heuristics on the model's text stream. The docstring states that these are heuristics rather than judgments and that transcripts are spot-checked by hand; the paper discusses the resulting false positives (Section VII).
 
 ```python
 recall(text_after: str, facts: list[Fact]) -> dict[str, bool]
@@ -427,7 +427,7 @@ repeated_questions(before: list[str], after: list[str], threshold: float = 0.8) 
 regreeted(text_first_10s: str) -> bool
 ```
 
-- `_normalize`: lowercase, every run of non-alphanumerics to one space, padded with spaces. `recall` checks `" phrase "` inside `" text "`, so matches are **whole words** ("Arjun" does not match "Arjunx").
+- `_normalize`: lowercase, every run of non-alphanumerics to one space, padded with spaces. `recall` checks `" phrase "` inside `" text "`, so matches are whole words ("Arjun" does not match "Arjunx").
 - `repeated_questions`: a question after the reconnect counts as repeated if `difflib.SequenceMatcher` ratio is at least 0.8 against any question before it.
 - `regreeted`: regex `\b(hello|hi|hey|welcome|nice to meet)\b`, case-insensitive.
 
@@ -448,7 +448,7 @@ class MatrixConfig:
     name: str; script: Path; max_pinned_frames: int; seeds: list[int]
     disconnect_at_s: list[float]; gap_s: float; modes: list[str]
     probe: bool = False                  # age sweep: probe after the boundary, then end the run
-    gpu_usd_per_s: float | None = None   # for the "$ per 1k reconnects" column
+    gpu_usd_per_s: float | None = None   # GPU price, for the cost-per-reconnect column
     pace: float = 1.0
     mode_seeds: dict[str, int] = {}      # run a mode on only the first N seeds
 
@@ -457,7 +457,7 @@ validate(cfg)                            # known modes, pace >= 0, mode_seeds wi
 expand(cfg) -> list[PlannedRun]          # order: disconnect point, then seed, then mode
 ```
 
-`expand` interleaves the modes inside each (point, seed) so slow drift on the GPU (heat, other tenants) hits every mode alike.
+`expand` interleaves the modes within each (point, seed) pair, so that slow drift on the GPU (temperature, other tenants) affects every mode alike.
 
 **Runner**
 
@@ -470,13 +470,13 @@ saved_since(metrics_log, session_id, since) -> bool
 env_info() -> dict                       # python, platform, torch, cuda, gpu, personaplex_commit, ...
 ```
 
-The runner is **resumable**, because Modal can preempt a function at any moment:
+The runner is resumable, because Modal can preempt a function at any time:
 
 - `_claim` writes `config.yaml` into the results directory the first time. On a later start it compares; a different config (including a different pace) raises `ConfigMismatch` instead of mixing results.
 - `env.json` is written once, atomically.
 - `_finished_runs` reads `runs.jsonl`, drops a torn last line (and rewrites the file without it), and returns the finished run IDs. Those runs are skipped. A run folder without a line is deleted and redone.
 - After each run, one line is appended and fsynced (`_append_line`), then `on_run_done` is called (Modal passes `volume.commit`).
-- A run with an infrastructure error raises `ServerUnavailable` **without writing a line**, so a retry redoes it.
+- A run with an infrastructure error raises `ServerUnavailable` without writing a line, so a retry redoes it.
 - The line is the `RunRecord` without `text_before` and `text_after` (those stay in the run's `record.json`) plus `scores`.
 
 **Scoring windows (`score_run`)**
@@ -488,13 +488,13 @@ The runner is **resumable**, because Modal can preempt a function at any moment:
 | `repeated` | Questions in all text after the boundary compared with questions before it |
 | `regreeted` | Text in the first 10 s after the boundary (`REGREET_WINDOW_S`) |
 
-A `none` run, or a run whose reconnect failed, has only `text_before`; it is split at the boundary.
+A `none` run, or a run whose reconnect failed, has only `text_before`, which is split at the boundary.
 
-**Summary and cost.** `summarize` reports per cell: `n`, recall mean ± sd (a single number for one seed), mean repeats, re-greet share, and medians of `restore_ms`, `reconnect_ms`, `first_audio_ms` and snapshot MiB, plus the error count. If the config has `gpu_usd_per_s`, `_cost` adds the median of `(reconnect_ms − lock_wait_ms + restart_ms) / 1000 × price × 1000` as "$ per 1k reconnects". The lock wait is excluded because it is the previous session's save, not this reconnect.
+`summarize` reports, for each cell, `n`, the recall mean ± sd (a single value when there is one seed), the mean number of repeats, the re-greeting share, the medians of `restore_ms`, `reconnect_ms`, `first_audio_ms` and snapshot MiB, and the error count. If the config sets `gpu_usd_per_s`, `_cost` appends a derived cost column: the median of `reconnect_ms − lock_wait_ms + restart_ms`, converted to seconds and multiplied by the assumed GPU price. The lock wait is excluded because it belongs to the previous session's save rather than to this reconnect. The paper does not use this column.
 
-**`saved_since`** reads the server's metrics log for a `saved` line for a session written at or after a time; it ignores torn lines and lines from older processes. The Modal app uses it to know when it is safe to kill the server during a `restore-disk-newproc` restart.
+`saved_since` searches the server's metrics log for a `saved` line for a given session written at or after a given time, ignoring torn lines and lines from earlier processes. The Modal app uses it to determine when the server can safely be terminated during a `restore-disk-newproc` restart.
 
-**CLI caveats.** `duplexresume-exp run` passes no `restart` hook, so a config with `restore-disk-newproc` fails early with `ValueError`; only the Modal app can run [`experiments/newproc.yaml`](../experiments/newproc.yaml). `--max-pinned-frames` only changes the recorded config and the results name; the client never sends the cap, so the server you point at must be started with the same `--max-pinned-frames`.
+The CLI has two limitations. `duplexresume-exp run` passes no `restart` hook, so a config containing `restore-disk-newproc` fails early with `ValueError`, and only the Modal app can run [`experiments/newproc.yaml`](../experiments/newproc.yaml). `--max-pinned-frames` changes only the recorded config and the results name; the client never sends the cap, so the target server must be started with the same `--max-pinned-frames`.
 
 ---
 
@@ -550,7 +550,7 @@ In the rendered timing used for the results, turn 5 starts at 65.75 s and turn 1
 
 ## 4. The Modal app: `modal_app.py`
 
-[`../modal_app.py`](../modal_app.py). Runs the PersonaPlex server and the experiment client in **one** container, talking over `localhost`. Details of running it are in [07-reproduce.md](07-reproduce.md).
+[`../modal_app.py`](../modal_app.py). Runs the PersonaPlex server and the experiment client in one container, communicating over `localhost`. Instructions for running it are in [07-reproduce.md](07-reproduce.md).
 
 **Image and resources**
 
@@ -585,7 +585,7 @@ The committed smoke result says `pace_check (0.5 vs 1.0): DIFFERENT ['restore-gp
 
 ## 5. Experiment configs
 
-All four are loaded by `experiment.load_config`. `script` points at the rendered, timed interview. The full design and the reason for each choice is in [05-experiments.md](05-experiments.md).
+The four configs below are loaded by `experiment.load_config`, and `script` points at the rendered, timed interview. [05-experiments.md](05-experiments.md) describes the full design and the reasons for each choice.
 
 | File | Modes | Points (s) | Seeds | Runs | Notes |
 |---|---|---|---|---|---|
@@ -594,7 +594,7 @@ All four are loaded by `experiment.load_config`. `script` points at the rendered
 | [`newproc.yaml`](../experiments/newproc.yaml) | restore-disk, restore-disk-newproc | 60, 200 | 1 to 5 | 20 | Needs the Modal restart hook. No results are committed in `results-summary/` |
 | [`cap_sweep.yaml`](../experiments/cap_sweep.yaml) | none, text | 200 | 1 to 3 | 6 per cap | Run per cap by `modal_app.py::sweep`. No results are committed in `results-summary/` |
 
-Shared values: `max_pinned_frames: 512`, `gap_s: 5`, and (except `cap_sweep`) `gpu_usd_per_s: 0.000583` (about $2.10 per hour for a Modal A100 40GB, per the config comment). `pace` is not set, so it defaults to 1.
+Shared values: `max_pinned_frames: 512`, `gap_s: 5`, and, in every config except `cap_sweep`, `gpu_usd_per_s`, an assumed GPU price used only for the derived cost column. `pace` is not set, so it defaults to 1.
 
 ---
 
@@ -617,13 +617,13 @@ The PersonaPlex commit is pinned because `snapshot.py` uses the private `_flatte
 
 ## 7. The test suite
 
-Everything except the real model runs on a laptop CPU. The tests never download weights and never need a GPU.
+Everything except the real model runs on a laptop CPU. The tests never download weights and never require a GPU.
 
 ### How the fakes work: `tests/fakes.py`
 
-[`../tests/fakes.py`](../tests/fakes.py) provides CPU stand-ins for Mimi, LMGen and the tokenizer. The key idea: **they subclass PersonaPlex's own `StreamingModule`** (from the installed `moshi` package) and copy the *shape* of its real streaming states at commit `16419a2`. So `snapshot.capture` and `snapshot.restore` call the real `_flatten_streaming_state`, `get_streaming_state`, `reset_streaming`, `set_streaming_state_inplace` and `load_streaming_state`, and take the same code paths they take on the GPU.
+[`../tests/fakes.py`](../tests/fakes.py) provides CPU stand-ins for Mimi, LMGen and the tokenizer. They subclass PersonaPlex's own `StreamingModule` (from the installed `moshi` package) and reproduce the structure of its real streaming states at commit `16419a2`. As a result, `snapshot.capture` and `snapshot.restore` call the real `_flatten_streaming_state`, `get_streaming_state`, `reset_streaming`, `set_streaming_state_inplace` and `load_streaming_state`, and follow the same code paths as on the GPU.
 
-Each state shape a real save/restore has to handle has a counterpart:
+Each kind of state that a real save and restore must handle has a counterpart in the fakes:
 
 | Real PersonaPlex state | Fake counterpart |
 |---|---|
@@ -635,11 +635,11 @@ Each state shape a real save/restore has to handle has a counterpart:
 | State in a child module, so names nest | `FakeLMGen.lm_model` (a `StreamingContainer`) → `attn`, giving keys like `lm_model.attn.kv_cache.cache` |
 | `set_streaming_state_inplace` reads the device from `next(module.parameters())` | Every fake owns a frozen `anchor` parameter |
 
-Behaviour that makes the fakes useful as a test oracle:
+Behavior that makes the fakes useful as a test oracle:
 
-- `FakeLMGen.step` output depends on the **whole valid memory** (`attn.mix()` sums the valid slots, weighted by position) **and on the global RNG** (`torch.randint`). A broken restore of either changes the output. `test_fakes.py` checks this explicitly.
+- The output of `FakeLMGen.step` depends on the whole valid memory (`attn.mix()` sums the valid slots, weighted by position) and on the global RNG (`torch.randint`), so a faulty restore of either changes the output. `test_fakes.py` checks this explicitly.
 - `FakeLMGen.step` returns `None` on the first frame, like LMGen's delay.
-- `step_system_prompts_async` behaves like LMGen with `prefill_system_prompt=True`: one liveness check, then voice rows (`round(12.5 × voice_prompt_s)`), 5 silence rows, one row per text token, 6 silence rows, written without using the RNG. With `max_pinned_frames` set, a longer prompt raises a `ValueError` with **the same wording as PersonaPlex's `PinnedRingKVCache.pin`** (`... --max-pinned-frames ...`), which is what the server matches on. `prefill_delay_s` lets a test drop the client mid-prefill.
+- `step_system_prompts_async` behaves like LMGen with `prefill_system_prompt=True`: one liveness check, then voice rows (`round(12.5 × voice_prompt_s)`), 5 silence rows, one row per text token, 6 silence rows, written without using the RNG. With `max_pinned_frames` set, a longer prompt raises a `ValueError` with the same wording as PersonaPlex's `PinnedRingKVCache.pin` (`... --max-pinned-frames ...`), which is the text the server matches. `prefill_delay_s` lets a test drop the client mid-prefill.
 - `FakeMimi` maps one 1920-sample frame to 8 codes and back, with state that changes the codes.
 - `FakeTokenizer` gives one id per whitespace word (never 0 or 3) and pieces that start with `▁`, like sentencepiece.
 
@@ -658,9 +658,9 @@ Factories: `make_fake_bundle(**lm_kwargs) -> ModelBundle` (two `FakeMimi`, one `
 | [`test_prompt.py`](../tests/test_prompt.py) | The frame formula, question extraction and de-duplication, the resume prompt parts, `<system>` wrapping matches PersonaPlex, `check_budget`, fingerprint sensitivity and field separation |
 | [`test_score.py`](../tests/test_score.py) | Recall variants and whole-word matching, the repeat threshold, re-greet detection |
 | [`test_script.py`](../tests/test_script.py) | Loading and `turn_at`, missing turn times, `facts_summary`, the committed `interview_v1.yaml` is consistent (5 facts stated early, each fact's phrasing appears in its turn, probe turns valid, no real company names in the role prompt), wav round trip |
-| [`test_tts.py`](../tests/test_tts.py) | `render_script` with a stub synthesiser: cumulative times, 24 kHz length, input unchanged, `save_script` round trip, the probe clip |
+| [`test_tts.py`](../tests/test_tts.py) | `render_script` with a stub synthesizer: cumulative times, 24 kHz length, input unchanged, `save_script` round trip, the probe clip |
 
-Two test helpers worth knowing: `test_server.py` builds a `Rig` (server, bundle, aiohttp `TestClient`, temp dir) and a `Conn` that speaks the wire protocol; `test_experiment.py` has a `stub_runs` fixture that replaces `run_session` with a fast stub to test the runner alone.
+Two test helpers are used widely: `test_server.py` builds a `Rig` (server, bundle, aiohttp `TestClient`, temp dir) and a `Conn` that speaks the wire protocol; `test_experiment.py` has a `stub_runs` fixture that replaces `run_session` with a fast stub to test the runner alone.
 
 ### Running tests
 
@@ -735,9 +735,9 @@ flowchart LR
   client -.websocket /api/chat.-> server
 ```
 
-Two boundaries to keep in mind:
+Two import boundaries hold throughout:
 
-- `client.py`, `experiment.py`, `score.py`, `script.py`, `prompt.py`, `wav.py` and `tts.py` never import torch at module level. (`experiment.env_info` imports torch inside the function.)
+- `client.py`, `experiment.py`, `score.py`, `script.py`, `prompt.py`, `wav.py` and `tts.py` never import torch at module level; `experiment.env_info` imports it inside the function.
 - Nothing imports `moshi.server`. Only `modal_app.py::talk` runs it, as a separate process.
 
 ---
@@ -748,8 +748,8 @@ Two boundaries to keep in mind:
 |---|---|---|
 | **Add a reconnect mode** | `client.Mode` and `client.MODES` (also sets the summary's row order); `client._reconnect_params` for what the reconnect sends; `client.run_session` if the mode needs a hook like `restart` | A test in `test_client.py`; a config in `experiments/`; the mode table in the README and [05-experiments.md](05-experiments.md). `experiment.validate` picks up `MODES` automatically |
 | **Add a restore variant of an existing tier** (e.g. `restore-gpu-fp8`) | Nothing in the client: `snapshot_params` parses `restore-<tier>[-<precision>]`. Add it to `Mode`/`MODES` | Server `parse_request` accepts only `bf16` and `fp8` |
-| **Add a new precision** (e.g. int8) | `server.parse_request` (the allowed tuple), `ChatRequest.precision`; `snapshot.capture` (today a `fp8: bool`; it would need a format parameter), `_write_partial` and `_check` for dequantising and the dtype rule, the manifest `fp8` field | `test_snapshot.py`, `test_server.py::test_bad_request_rejected` |
-| **Add a storage tier** | `snapshot.Tier`, `TIERS`; a branch in `capture` (store) and in `restore` (stage back); `snapshot_files` if the tier owns files the store must delete; `load_snapshot` if a new process must find it | `tests/test_snapshot.py` has its **own** `TIERS` list: add the tier there so the parametrised tests cover it. `server.parse_request` uses `snapshot.TIERS` automatically |
+| **Add a new precision** (e.g. int8) | `server.parse_request` (the allowed tuple), `ChatRequest.precision`; `snapshot.capture` (today a `fp8: bool`; it would need a format parameter), `_write_partial` and `_check` for dequantizing and the dtype rule, the manifest `fp8` field | `test_snapshot.py`, `test_server.py::test_bad_request_rejected` |
+| **Add a storage tier** | `snapshot.Tier`, `TIERS`; a branch in `capture` (store) and in `restore` (stage back); `snapshot_files` if the tier owns files the store must delete; `load_snapshot` if a new process must find it | `tests/test_snapshot.py` has its **own** `TIERS` list: add the tier there so the parametrized tests cover it. `server.parse_request` uses `snapshot.TIERS` automatically |
 | **Add a text-stream metric** | A function in `score.py`; add it to the dict in `experiment.score_run` | A column in `experiment.summarize` (header, `columns` count, row values); `test_score.py`; `test_experiment.py::test_run_matrix_end_to_end_on_fakes` checks the exact score keys |
 | **Add a timing field to the run record** | A field on `client.RunRecord` (with a default) and `record_fields` in `run_session`; if it comes from the server, add it to the `restored` event in `server._serve` | `summarize` if it should be in the table; `test_experiment.py` stub records |
 | **Add a server-side metric** | `server._metric` call sites: `_save` (`saved`), `_session_end` (`session_end`) | `saved_since` only reads `saved` lines; keep `type`, `session_id` and `t` |

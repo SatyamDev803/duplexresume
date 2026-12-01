@@ -1,13 +1,13 @@
 # 03. Wire protocol
 
-The duplexresume server speaks PersonaPlex's own WebSocket protocol, with three additions:
-session query parameters, a fourth message kind for JSON events, and the rules for saving a
-session when the client leaves and restoring it when the client comes back. Every message is a
-binary WebSocket frame whose first byte names its kind. This document describes the protocol
-exactly as [`../src/duplexresume/server.py`](../src/duplexresume/server.py) implements it, with
-the client side taken from [`../src/duplexresume/client.py`](../src/duplexresume/client.py):
-the endpoint and its query parameters, the handshake, each message kind, every JSON event and
-its fields, session ID rules, what happens on disconnect and reconnect, and every error case.
+The duplexresume server uses PersonaPlex's WebSocket protocol with three additions: session
+query parameters, a fourth message kind for JSON events, and rules for saving a session when the
+client disconnects and restoring it when the client reconnects. Every message is a binary
+WebSocket frame whose first byte identifies its kind. This page specifies the protocol as
+[`../src/duplexresume/server.py`](../src/duplexresume/server.py) implements it, with the client
+side taken from [`../src/duplexresume/client.py`](../src/duplexresume/client.py). It covers the
+endpoint and its query parameters, the handshake, each message kind, the JSON events and their
+fields, the session ID rules, the behavior on disconnect and reconnect, and the error cases.
 
 **Contents**
 
@@ -21,8 +21,8 @@ its fields, session ID rules, what happens on disconnect and reconnect, and ever
 8. [Worked examples](#8-worked-examples)
 9. [Differences from PersonaPlex's server](#9-differences-from-personaplexs-server)
 
-Concepts used here (frame, system prompt, pinned cap) are explained in
-[01-concepts.md](01-concepts.md); the server's internals in [02-architecture.md](02-architecture.md).
+Terms used here (frame, system prompt, pinned cap) are defined in [01-concepts.md](01-concepts.md),
+and the server's internals are described in [02-architecture.md](02-architecture.md).
 
 ---
 
@@ -32,13 +32,13 @@ Concepts used here (frame, system prompt, pinned cap) are explained in
 GET /api/chat   (WebSocket upgrade)
 ```
 
-That is the only route (`SessionServer.make_app`). The CLI binds `localhost:8998` by default
-([02-architecture.md](02-architecture.md#cli-clipy)). There is no TLS and no authentication in
-this server; in the experiments, server and client share one container and talk over
+This is the only route (`SessionServer.make_app`). The CLI binds `localhost:8998` by default
+([02-architecture.md](02-architecture.md#cli-clipy)). The server has no TLS and no
+authentication; in the experiments, server and client share one container and communicate over
 `ws://localhost:8998/api/chat`.
 
-The WebSocket is always **accepted** (`ws.prepare`) before the query string is checked. A bad
-request is therefore reported in-band as an error event, not as an HTTP status.
+The WebSocket is always accepted (`ws.prepare`) before the query string is checked, so a malformed
+request is reported in-band as an error event rather than as an HTTP status.
 
 ## 2. Query parameters
 
@@ -50,31 +50,31 @@ All parameters are strings in the URL query. Parsing is in `SessionServer.parse_
 | `text_prompt` | any text | `""` | The role. Wrapped as `<system> ... <system>`, tokenized and fed as the system prompt on a fresh session. Empty means no text prompt. Part of the fingerprint. |
 | `voice_prompt` | a bare file name in the server's voice prompt directory, e.g. `NATF2.pt` | `""` | The voice. `.pt` files are loaded as precomputed embeddings (`load_voice_prompt_embeddings`), anything else as audio (`load_voice_prompt`). Part of the fingerprint (by the name as sent). See note below. |
 | `seed` | an integer | none | Fresh sessions only: if present and not `-1`, all RNGs are seeded with it (`seed_all`). Ignored on restore. A non-integer is `invalid_request`. An empty value means no seed. |
-| `session_id` | 1 to 64 of `A-Z a-z 0-9 - _` | none | Names the session. If present, the session is **saved when it ends**. Required for `resume=restore`. An empty value means no session ID. |
+| `session_id` | 1 to 64 of `A-Z a-z 0-9 - _` | none | Names the session. If present, the session is saved when it ends. Required for `resume=restore`. An empty value means no session ID. |
 | `resume` | `fresh` or `restore` | `fresh` | `restore` loads the saved state instead of running the system prompt. |
-| `tier` | `gpu`, `cpu` or `disk` | `gpu` | Where this session's state is saved **when it ends**. |
+| `tier` | `gpu`, `cpu` or `disk` | `gpu` | Where this session's state is saved when it ends. |
 | `precision` | `bf16` or `fp8` | `bf16` | How the KV caches are stored in that save: `bf16` exact, `fp8` lossy. See [04-snapshot-and-restore.md](04-snapshot-and-restore.md#6-the-fp8-variant-and-why-it-is-lossy). |
 
-Notes:
+The voice prompt is in effect required. When the server has a voice prompt directory, which the
+CLI always sets (`--voice-prompt-dir` or NVIDIA's voices from the Hugging Face repository), the
+name must match `[A-Za-z0-9_.-]{1,128}`, must not be `.` or `..`, and must name an existing file in
+that directory. An empty name fails the pattern, so a request without `voice_prompt` is rejected
+with `invalid_request`. The client never supplies a path.
 
-- **The voice prompt is effectively required.** When the server has a voice prompt directory,
-  which the CLI always sets (`--voice-prompt-dir` or NVIDIA's voices from the Hugging Face
-  repo), the name must match `[A-Za-z0-9_.-]{1,128}`, must not be `.` or `..`, and must be an
-  existing file in that directory. An empty name fails the pattern, so a request without
-  `voice_prompt` is rejected with `invalid_request`. The client never chooses a path.
-- **`tier` and `precision` on a restore** do not affect the restore itself; the snapshot
-  records its own tier and fp8 flag. They decide how the restored session is saved the next
-  time it ends. The scripted client sends the same tier on reconnect.
-- **The fingerprint** is `sha256(json([voice_prompt, text_prompt, max_pinned_frames]))`
-  (`fingerprint` in [`../src/duplexresume/prompt.py`](../src/duplexresume/prompt.py)). It is
-  computed for every request. A restore must therefore send the same `text_prompt` and
-  `voice_prompt` as the session that was saved, to a server with the same
-  `--max-pinned-frames`, or it is refused with `prompt_mismatch`.
+On a restore, `tier` and `precision` do not affect the restore itself, because the snapshot records
+its own tier and fp8 flag. They determine how the restored session is saved the next time it ends.
+The scripted client sends the same tier on reconnect.
+
+The fingerprint is `sha256(json([voice_prompt, text_prompt, max_pinned_frames]))` (`fingerprint`
+in [`../src/duplexresume/prompt.py`](../src/duplexresume/prompt.py)) and is computed for every
+request. A restore must therefore send the same `text_prompt` and `voice_prompt` as the saved
+session, to a server with the same `--max-pinned-frames`; otherwise it is refused with
+`prompt_mismatch`.
 
 ## 3. Message framing and kinds
 
-Every message, in both directions, is a **binary** WebSocket message: one kind byte, then the
-payload.
+Every message, in both directions, is a binary WebSocket message consisting of one kind byte
+followed by the payload.
 
 ```
 +------+---------------------------+
@@ -92,32 +92,29 @@ payload.
 
 ### 0x00 handshake
 
-Sent once per connection, after the server is ready to stream:
+The handshake is sent once per connection, when the server is ready to stream: for a fresh
+session after the system prompt has been prefilled and pinned, and for a restore after the
+snapshot has been written back into the model. The client should not send audio before the
+handshake. On a restore, the `restored` event immediately follows the handshake. The scripted
+client measures `reconnect_ms` from the start of `ws_connect` to the handshake, so the measurement
+includes any wait on the server lock as well as the prefill or the restore.
 
-- **fresh:** after the system prompt has been prefilled and pinned;
-- **restore:** after the snapshot has been written back into the model.
-
-The client should not send audio before the handshake. For a restore, the `restored` event
-follows **immediately after** the handshake (the handshake comes first). The scripted client
-measures `reconnect_ms` from the start of `ws_connect` to the handshake, so it includes any wait
-on the server lock plus the prefill or the restore.
-
-The server checks that the client is still there just before sending the handshake. If the
-client has gone, it logs "client left before the handshake; nothing saved" and ends the session
-without saving.
+The server checks that the client is still connected immediately before sending the handshake. If
+the client has left, the server logs "client left before the handshake; nothing saved" and ends the
+session without saving.
 
 ### 0x01 audio
 
-**Client to server.** The server's receive loop feeds the payload of every `0x01` message into
-an `OpusStreamReader`. The model loop reads decoded PCM, buffers it, and runs one model step for
-every full 1920-sample (80 ms) frame. The model steps only when audio arrives: if the client
-sends nothing, the model does nothing. Any other binary kind from the client, and any text
+From client to server, the server's receive loop feeds the payload of every `0x01` message into
+an `OpusStreamReader`. The model loop reads the decoded PCM, buffers it, and runs one model step for
+every full 1920-sample (80 ms) frame. The model steps only when audio arrives, so if the client
+sends nothing, the model takes no steps. Any other binary kind from the client, and any text
 (non-binary) WebSocket message, is ignored.
 
-**Server to client.** For each step that produces output, the server decodes the model's 8 audio
-codebooks with Mimi, appends the PCM to an `OpusStreamWriter`, and a send loop forwards
-whatever Opus bytes the writer has, as `0x01` messages. Opus packetization is the writer's;
-`0x01` boundaries do not line up with model frames.
+From server to client, for each step that produces output, the server decodes the model's 8 audio
+codebooks with Mimi and appends the PCM to an `OpusStreamWriter`, and a send loop forwards the Opus
+bytes available from the writer as `0x01` messages. Packetization is determined by the Opus writer,
+so `0x01` boundaries do not coincide with model frames.
 
 The scripted client encodes 80 ms PCM frames with its own `OpusStreamWriter` and sends
 `b"\x01" + bytes` whenever the writer has data (`_Conn.send_frame`).
@@ -127,7 +124,7 @@ The scripted client encodes 80 ms PCM frames with its own `OpusStreamWriter` and
 After each model step, if the text token is not `0` or `3` (the server filters both; `3` is the
 text padding id in PersonaPlex's loader config), the server sends the SentencePiece piece for it
 with `▁` replaced by a space. At most one text message is sent per audio chunk processed. Pieces
-are fragments, not words or sentences:
+are subword fragments rather than words or sentences:
 
 ```
 0x02 " You"
@@ -136,18 +133,19 @@ are fragments, not words or sentences:
 0x02 " years"
 ```
 
-(The token boundaries in this illustration are invented; the words are from a restored
-transcript quoted in the paper, Section 5.3.) The client concatenates pieces to get the
-transcript. This text stream is what the experiments score
+The token boundaries in this illustration are invented; the words are from a restored transcript
+quoted in the paper (Table IV, Section V-C). The client concatenates the pieces to obtain the
+transcript, and this text stream is what the experiments score
 ([05-experiments.md](05-experiments.md)).
 
 ### 0x03 event
 
-A UTF-8 JSON object with a `type` field. Added by duplexresume; see the next section.
+A UTF-8 JSON object with a `type` field, added by duplexresume and described in the next
+section.
 
 ## 4. JSON events (kind 0x03)
 
-The server emits exactly two event types.
+The server emits two event types.
 
 ### `restored`
 
@@ -174,7 +172,7 @@ closes the WebSocket.
 | `type` | `"error"` | |
 | `code` | string | One of the codes in [Section 6](#6-error-cases). |
 
-No other event types exist. In particular there is no event for a successful save; saves are
+There are no other event types. In particular, no event reports a successful save; saves are
 recorded only in the server's metrics log
 ([02-architecture.md](02-architecture.md#8-metrics-log)).
 
@@ -182,21 +180,21 @@ recorded only in the server's metrics log
 
 A session ID must match `[A-Za-z0-9_-]{1,64}` in full (`valid_session_id` in
 [`../src/duplexresume/session_store.py`](../src/duplexresume/session_store.py); `fullmatch` is
-used, so a trailing newline is rejected). The docstring states the purpose: "safe as a file name,
-nothing else." The disk tier uses the ID as the stem of its file names, and the cold-load path
-builds `snapshot_dir / session_id` directly, which is safe only because of this check. An invalid
-ID is rejected with `invalid_session_id` before anything else is checked.
+used, so a trailing newline is rejected). The docstring states the purpose of the rule as "safe as
+a file name, nothing else." The disk tier uses the ID as the stem of its file names, and the
+cold-load path builds `snapshot_dir / session_id` directly, which is safe only because of this
+check. An invalid ID is rejected with `invalid_session_id` before any other check.
 
-IDs are chosen by the client. The server does not issue them, and does not tie them to any
-identity: anyone who can reach the server and knows an ID and the prompts can restore that
-session. The scripted client uses its run ID, for example `restore-cpu-fp8-200-s3`.
+Session IDs are chosen by the client. The server does not issue them and does not associate them
+with any identity, so any party that can reach the server and knows an ID and the prompts can
+restore that session. The scripted client uses its run ID, for example `restore-cpu-fp8-200-s3`.
 
-Behaviour by combination:
+The behavior for each combination of parameters is as follows.
 
 | `session_id` | `resume` | On connect | When the session ends |
 |---|---|---|---|
 | absent | `fresh` | System prompt | Nothing saved |
-| present | `fresh` | System prompt (a stored entry for the ID is not consulted) | Saved under the ID, **replacing** any earlier entry |
+| present | `fresh` | System prompt (a stored entry for the ID is not consulted) | Saved under the ID, replacing any earlier entry |
 | present | `restore` | Saved state written back | Saved again under the ID, replacing the entry it came from |
 | absent | `restore` | `invalid_request` | |
 
@@ -210,46 +208,47 @@ Behaviour by combination:
 | `prompt_mismatch` | `resume=restore` and the request's fingerprint differs from the saved one | Under the lock |
 | `prompt_too_long` | Fresh session whose system prompt needs more frames than `--max-pinned-frames`. PersonaPlex raises a `ValueError` mentioning `--max-pinned-frames` from `PinnedRingKVCache.pin`; the server matches that text. | Under the lock, during prefill |
 
-All five are sent before the handshake, followed by a close.
+All five are sent before the handshake and are followed by a close.
 
-Not covered by an error event (see also
-[02-architecture.md](02-architecture.md#9-known-gaps-in-the-code)):
+Two failure conditions are not reported by an error event (see also
+[02-architecture.md](02-architecture.md#9-known-gaps-in-the-code)). The first is a snapshot that
+does not fit the modules (`SnapshotMismatch` from `restore`), or a disk manifest that is unreadable
+or has an unknown version; the code does not catch these, so the session task ends with the
+exception and no `0x03` event is sent. The second is a failed save. The client has already left,
+so the server logs `save_failed` and drops the session's earlier entry and its files, and a later
+restore receives `session_not_found`.
 
-- A snapshot that does not fit the modules (`SnapshotMismatch` from `restore`) or a disk manifest
-  that is unreadable or has an unknown version. The code does not catch these; the session task
-  ends with the exception and no `0x03` event is sent.
-- A failed **save**. The client has already left; the server logs `save_failed`, drops the
-  session's earlier entry and its files, and a later restore gets `session_not_found`.
-
-On the client side, `client.py` also has four error labels of its own that mean "the server is
-down or stuck", not a protocol result: `connect_failed`, `handshake_timeout` (no handshake within
-300 s), `closed` (closed before the handshake with no error event) and `server_closed` (closed
-mid-stream). The experiment runner does not record runs that end with these
+`client.py` also defines four error labels of its own, which indicate that the server is down or
+unresponsive rather than a protocol result: `connect_failed`, `handshake_timeout` (no handshake
+within 300 s), `closed` (closed before the handshake without an error event) and `server_closed`
+(closed mid-stream). The experiment runner does not record runs that end with these labels
 (`is_infra_error`).
 
 ## 7. Lifecycle: connect, disconnect, reconnect
 
 ### Connect
 
-1. Client opens the WebSocket with its query string.
-2. Server validates the query (errors: Section 6).
-3. Server waits for the session lock. Only one session is live at a time; a second connection
-   waits here without a handshake.
-4. Fresh: optional seeding, prompts loaded, all three modules reset, system prompt prefilled and
-   pinned, `mimi` reset again. Restore: entry found, fingerprint checked, state written back.
-5. Server sends `0x00`, then `restored` if this was a restore.
+1. The client opens the WebSocket with its query string.
+2. The server validates the query (errors are listed in Section 6).
+3. The server waits for the session lock. Only one session is live at a time, and a second
+   connection waits at this point without a handshake.
+4. For a fresh session, the server optionally seeds the RNG, loads the prompts, resets all three
+   modules, prefills and pins the system prompt, and resets `mimi` again. For a restore, it looks
+   up the entry, checks the fingerprint and writes the state back.
+5. The server sends `0x00`, followed by `restored` if this was a restore.
 
 ### Talk
 
-Client sends `0x01` audio continuously; the server answers with `0x01` audio and `0x02` text.
-Real-time pacing is the client's job; the server simply steps whenever a full frame of audio is
-available.
+The client sends `0x01` audio continuously, and the server responds with `0x01` audio and `0x02`
+text. Real-time pacing is the client's responsibility; the server takes a step whenever a full
+frame of audio is available.
 
 ### Disconnect
 
-A disconnect is **any end of the stream**: a clean WebSocket close, a network failure, or an
+A disconnect is any end of the stream, whether a clean WebSocket close, a network failure or an
 error on send. When the receive loop ends (or a send fails), the server sets a close flag, stops
-its loops and closes the socket. Then, if the request had a `session_id`:
+its loops and closes the socket. If the request carried a `session_id`, the server then proceeds
+as follows.
 
 1. Audio buffered but short of a full frame is discarded (logged as `dropped_samples`).
 2. The streaming state is captured to the requested `tier` and `precision`, in a worker thread,
@@ -257,16 +256,16 @@ its loops and closes the socket. Then, if the request had a `session_id`:
 3. The entry is stored under the ID, replacing any earlier one; the store may evict expired or
    old sessions to make room.
 
-The client does not need to do anything special to "save". The scripted client **drains** before
-it closes (waits until no server message has arrived for 0.25 s, at most 5 s) so the model's reply
-to the last frames is received. The README notes that the last ~2 Opus frames before a disconnect
-are not flushed.
+No action by the client is required for the save. The scripted client drains before it closes,
+waiting until no server message has arrived for 0.25 s (at most 5 s), so that the model's reply to
+the last frames is received. In the logged runs the server received every frame sent before the
+boundary, and no samples were dropped at the save (`dropped_samples` was 0 in all 98 saves).
 
 ### Gap
 
-Nothing is exchanged. The model takes no steps. The saved entry lives until its TTL (default
-900 s) runs out, it is evicted to make room (default 4 sessions), or it is replaced. Where its
-bytes live depends on the tier
+No messages are exchanged and the model takes no steps. The saved entry persists until its TTL
+(default 900 s) expires, it is evicted to make room (default 4 sessions), or it is replaced. Where
+its bytes are held depends on the tier
 ([02-architecture.md](02-architecture.md#7-where-state-lives-during-a-gap)).
 
 ### Reconnect
@@ -279,13 +278,14 @@ The client opens a new WebSocket with:
 - the `tier` and `precision` for the next save.
 
 If the previous session's save is still running, the reconnect waits on the lock and reports the
-wait as `lock_wait_ms`. The server looks the ID up in its store; if absent, it tries the disk
-(`source: "disk-cold"`), which works after a server restart if the disk-tier files and manifest
-are there and the save is younger than the TTL by wall-clock time. It then checks the fingerprint,
-restores, sends `0x00` and `restored`, and streaming continues where it stopped.
+wait as `lock_wait_ms`. The server looks up the ID in its store and, if it is absent, tries the
+disk (`source: "disk-cold"`). The disk lookup succeeds after a server restart if the disk-tier
+files and manifest are present and the save is younger than the TTL by wall-clock time. The server
+then checks the fingerprint, restores the state, sends `0x00` and `restored`, and streaming
+continues from the frame at which it stopped.
 
-A snapshot is not consumed by a restore. Until the restored session ends and saves again, the
-entry stays as it was.
+A restore does not consume the snapshot. The entry remains unchanged until the restored session
+ends and is saved again.
 
 ## 8. Worked examples
 
@@ -326,7 +326,7 @@ server -> client  01 <opus bytes>
 ...
 ```
 
-The scripted client's `restore-*` modes produce exactly this shape (`_reconnect_params`:
+The scripted client's `restore-*` modes produce this request (`_reconnect_params`:
 `{**base, "session_id": rid, "resume": "restore", **snapshot_params(mode)}`, where `base` holds
 `text_prompt`, `voice_prompt` and `seed`). For scale, the smoke session in
 `../results-summary/smoke/pace_check.txt` reports a GPU-tier restore at 60 s with a 629.9 MiB
@@ -362,8 +362,12 @@ GET /api/chat?voice_prompt=../voices/NATF2.pt -> 03 {"type": "error", "code": "i
 
 ### Text-replay reconnect (the baseline, no restore)
 
-The `text` mode does not use sessions at all. It opens a fresh session whose `text_prompt` is the
-role plus a summary (`build_resume_prompt` in `prompt.py`):
+The `text` mode does not use sessions. It opens a fresh session whose `text_prompt` is the role
+followed by a summary (`build_resume_prompt` in `prompt.py`), a simple form of summary-based
+dialogue memory ([Wang et al., 2023](10-references.md#recsum);
+[MemGPT (Packer et al., 2023)](10-references.md#memgpt)). The facts are taken from the script
+rather than produced by a model, which makes this a best case for text replay (paper, Section
+III-C).
 
 ```
 <role prompt>
@@ -377,14 +381,14 @@ If that prompt no longer fits the pinned cap, the server answers `prompt_too_lon
 ## 9. Differences from PersonaPlex's server
 
 The server's docstring describes it as based on `handle_chat` in PersonaPlex's `moshi/server.py`
-at commit `16419a2`: "the same query parameters, wire protocol, one-session-at-a-time lock and
-receive/model/send loops." Added on top:
+at commit `16419a2`, with "the same query parameters, wire protocol, one-session-at-a-time lock and
+receive/model/send loops." duplexresume adds the following:
 
 - query parameters `session_id`, `resume`, `tier` (and `precision` in the code);
 - message kind `0x03` with the `restored` and `error` events;
 - saving the state on disconnect and restoring it on `resume=restore`;
 - the JSONL metrics log.
 
-Because kinds `0x00` to `0x02` are unchanged, a client written for PersonaPlex's server can talk
-to this one as long as it sends a valid `voice_prompt`; it simply never sends a `session_id`, so
-nothing is saved, and it can ignore `0x03` messages.
+Because kinds `0x00` to `0x02` are unchanged, a client written for PersonaPlex's server can
+communicate with this one provided that it sends a valid `voice_prompt`. Such a client never sends
+a `session_id`, so nothing is saved, and it can ignore `0x03` messages.

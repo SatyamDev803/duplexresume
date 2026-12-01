@@ -1,6 +1,6 @@
 # 06. Results
 
-This page reports every result of the project: the smoke test (exactness, step time, snapshot size), the main experiment (50 runs) and the recall-against-age sweep (90 runs). It explains what the numbers mean and what they do not. In short: restoring PersonaPlex's saved streaming state is exact on the GPU, pinned-CPU and disk tiers. It reconnects in a median 31 ms against 677 ms for text replay, and it never re-greets (0 of 49 runs, against 56 of 56 for fresh and text replay). Up to the 206.5 s boundary, restore and text replay recall the five facts equally well within noise. At 238.5 s restore drops to the level of an uninterrupted session (0.08) while text replay holds at 0.52 (p = 0.024). All 140 runs finished with 0 errors. Numbers come only from [`../results-summary/`](../results-summary/) and the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf), source [`../paper/duplexresume.tex`](../paper/duplexresume.tex)). Where the two differ, this page says so. How each metric is computed is in [05-experiments.md](05-experiments.md#9-metrics-exactly-as-computed).
+This page reports all results of the project: the smoke test (exactness, step time, snapshot size), the main experiment (50 runs) and the age sweep, which measures recall as a function of the disconnect boundary (90 runs). For each result it states what the measurement supports and where its interpretation is limited. Restoring PersonaPlex's saved streaming state was exact on the GPU, pinned-CPU and disk tiers. Restore reconnected in a median of 31 ms, compared with 677 ms for text replay, and no restored session re-greeted the user (0 of 49 runs, against 56 of 56 for fresh sessions and text replay). Up to the 206.5 s boundary, recall of the five facts did not differ measurably between restore and text replay. At 238.5 s, recall after restore fell to the level of an uninterrupted session (0.08), while text replay retained 0.52 (p = 0.024). All 140 runs completed with 0 errors. The numbers on this page are taken only from [`../results-summary/`](../results-summary/) and the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf), source [`../paper/duplexresume.tex`](../paper/duplexresume.tex)); where the two differ, the page says so. The computation of each metric is described in [05-experiments.md](05-experiments.md#9-metrics-exactly-as-computed).
 
 **Contents**
 
@@ -25,17 +25,17 @@ This page reports every result of the project: the smoke test (exactness, step t
 |---|---|---|
 | Model | NVIDIA PersonaPlex 7B (`nvidia/personaplex-7b-v1`), `moshi-personaplex` at commit `16419a2ef7b98611f58c9df07477d00e5ad61d5f` | `env.json` |
 | Software | Python 3.12.16, torch 2.4.1+cu121, CUDA 12.1 | `env.json` |
-| GPU | `NVIDIA A100-SXM4-40GB` (smoke, main); `NVIDIA A100-SXM4-80GB` (age sweep, see [section 12](#12-where-sources-disagree)) | `env.json` |
+| GPU | `NVIDIA A100-SXM4-40GB` (smoke, main); `NVIDIA A100-SXM4-80GB` (age sweep) | `env.json` |
 | Settings | `max_pinned_frames` 512, `gap_s` 5, `pace` 1.0 | `config.yaml` |
 | Runs | main 50, age sweep 90; 0 errors | `runs.jsonl`, `summary.md` |
 | Run dates | smoke 2026-11-30 14:49 and 15:15 UTC; main created 15:29 UTC; age sweep 17:00 UTC | `env.json` `created` |
-| Total GPU credit | **$20.17**, covering the 140 runs plus a smoke test, a pilot and a short live session | paper §4.4 |
+| Compute | 8.3 GPU-hours of server time for the two experiments (3.7 main, 4.5 age sweep), excluding the smoke test and a pilot | paper, Section IV-E |
 
 ## 2. Smoke test: exactness, step time, snapshot size
 
 Source: [`../results-summary/smoke/graphs.json`](../results-summary/smoke/graphs.json) and [`no-graphs.json`](../results-summary/smoke/no-graphs.json), produced by [`../scripts/smoke.py`](../scripts/smoke.py).
 
-Procedure per case: seed 1, system prompt, step *N* frames of the rendered interview audio, capture, step 20 more frames (tokens A), restore, step the same 20 frames again (tokens B). An exact tier must give A == B.
+Each case proceeds as follows: with seed 1 and the system prompt, the model steps through *N* frames of the rendered interview audio; the state is captured; the model steps through 20 further frames (tokens A); the state is restored; and the same 20 frames are stepped again (tokens B). An exact tier must give A == B.
 
 ### With CUDA graphs (the configuration used for every run)
 
@@ -68,79 +68,71 @@ Procedure per case: seed 1, system prompt, step *N* frames of the rendered inter
 | Steps over the 80 ms budget | 3 | 4520 |
 | Peak GPU memory | 18.70 GiB | 18.69 GiB |
 
-What this shows:
-
-- **Exact tiers are exact**, with and without CUDA graphs, before and after the 2048-slot ring KV cache wraps (2100 frames > 2048).
-- **float8 is not exact.** Only 1 of 20 steps matched (0 of 20 after the wrap).
-- **CUDA graphs are required for real time.** Without them a step takes about 4× the 80 ms frame budget.
-- **Snapshot size grows with the conversation until the ring is full.** Before the wrap only the filled slots are saved: 218 MiB after 50 frames, 1183 MiB once full. See [04-snapshot-and-restore.md](04-snapshot-and-restore.md).
+The exact tiers reproduced all 20 steps with and without CUDA graphs, both before and after the 2048-position ring KV cache wraps (2100 frames > 2048). Float8 storage was not exact: 1 of 20 steps matched, and 0 of 20 after the wrap. Without CUDA graphs a step takes about 4× the 80 ms frame budget, so real-time operation requires them. The snapshot grows with the conversation until the ring is full, because before the wrap only the filled positions are saved: 218 MiB after 50 frames and 1183 MiB once the ring is full (see [04-snapshot-and-restore.md](04-snapshot-and-restore.md)).
 
 ### Pace check
 
-[`../results-summary/smoke/pace_check.txt`](../results-summary/smoke/pace_check.txt) holds one `restore-gpu` session (60 s target, seed 1) at pace 1:
+[`../results-summary/smoke/pace_check.txt`](../results-summary/smoke/pace_check.txt) records one `restore-gpu` session (60 s target, seed 1) at pace 1:
 
 | mode | at (s) | n | recall | repeats | re-greet | restore ms | reconnect ms | first audio ms | snapshot MiB | errors |
 |---|---|---|---|---|---|---|---|---|---|---|
 | restore-gpu | 60 | 1 | 0.60 | 0.0 | 0% | 22.6 | 40.4 | 1.5 | 629.9 | 0 |
 
-…followed by `pace_check (0.5 vs 1.0): DIFFERENT ['restore-gpu-060-s1']: keep pace 1`. At pace 0.5 the outputs changed, because a 62 ms p95 step does not fit in a 40 ms half-frame. All experiments therefore ran in real time ([05-experiments.md](05-experiments.md#8-pace-and-why-it-stays-10)).
+The file ends with `pace_check (0.5 vs 1.0): DIFFERENT ['restore-gpu-060-s1']: keep pace 1`. At pace 0.5 the outputs changed, because a step of 62 ms at the 95th percentile does not fit within a 40 ms half-frame. All experiments were therefore run in real time ([05-experiments.md](05-experiments.md#8-pace-and-why-it-stays-10)).
 
 ## 3. Main experiment (50 runs)
 
-Source: [`../results-summary/main/summary.md`](../results-summary/main/summary.md), verbatim. Targets 60 and 200 s map to boundaries **65.75 s** and **206.5 s**. Recall is scored from the boundary to the start of the turn after the script's own recap request (turn 5 or turn 14), so it is **not comparable** with the age sweep.
+Source: [`../results-summary/main/summary.md`](../results-summary/main/summary.md), reproduced without its final `$ per 1k reconnects` column. Targets of 60 and 200 s map to boundaries at 65.75 s and 206.5 s. Recall is scored from the boundary to the start of the turn after the script's own recap request (turn 5 or turn 14), so it is not comparable with recall in the age sweep.
 
-| mode | at (s) | n | recall (mean ± sd) | repeats | re-greet | restore ms p50 | reconnect ms p50 | first audio ms p50 | snapshot MiB | errors | $ per 1k reconnects |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| none | 60 | 5 | 0.68 ± 0.11 | 0.2 | 0% | - | - | - | - | 0 | - |
-| fresh | 60 | 3 | 0.07 ± 0.12 | 0.0 | 100% | - | 324.5 | 3.1 | - | 0 | 0.19 |
-| text | 60 | 5 | 0.64 ± 0.17 | 0.6 | 100% | - | 580.6 | 3.1 | - | 0 | 0.34 |
-| restore-gpu | 60 | 5 | 0.52 ± 0.18 | 0.6 | 0% | 15.1 | 29.4 | 1.4 | 629.9 | 0 | 0.02 |
-| restore-cpu | 60 | 1 | 0.80 | 0.0 | 0% | 34.6 | 49.2 | 1.4 | 629.9 | 0 | 0.03 |
-| restore-disk | 60 | 1 | 0.80 | 0.0 | 0% | 124.4 | 139.4 | 3.0 | 629.9 | 0 | 0.08 |
-| restore-cpu-fp8 | 60 | 5 | 0.60 ± 0.20 | 0.8 | 0% | 31.2 | 45.6 | 3.2 | 371.3 | 0 | 0.03 |
-| none | 200 | 5 | 0.12 ± 0.18 | 0.8 | 0% | - | - | - | - | 0 | - |
-| fresh | 200 | 3 | 0.07 ± 0.12 | 0.3 | 100% | - | 322.1 | 3.1 | - | 0 | 0.19 |
-| text | 200 | 5 | 0.48 ± 0.30 | 0.2 | 100% | - | 696.1 | 2.1 | - | 0 | 0.41 |
-| restore-gpu | 200 | 5 | 0.24 ± 0.26 | 0.2 | 0% | 14.6 | 28.2 | 3.1 | 1183.4 | 0 | 0.02 |
-| restore-cpu | 200 | 1 | 0.00 | 0.0 | 0% | 54.5 | 68.4 | 1.4 | 1183.4 | 0 | 0.04 |
-| restore-disk | 200 | 1 | 0.00 | 0.0 | 0% | 182.7 | 196.9 | 1.3 | 1183.4 | 0 | 0.11 |
-| restore-cpu-fp8 | 200 | 5 | 0.08 ± 0.11 | 0.6 | 0% | 48.9 | 63.6 | 1.4 | 648.0 | 0 | 0.04 |
+| mode | at (s) | n | recall (mean ± sd) | repeats | re-greet | restore ms p50 | reconnect ms p50 | first audio ms p50 | snapshot MiB | errors |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 | 5 | 0.68 ± 0.11 | 0.2 | 0% | - | - | - | - | 0 |
+| fresh | 60 | 3 | 0.07 ± 0.12 | 0.0 | 100% | - | 324.5 | 3.1 | - | 0 |
+| text | 60 | 5 | 0.64 ± 0.17 | 0.6 | 100% | - | 580.6 | 3.1 | - | 0 |
+| restore-gpu | 60 | 5 | 0.52 ± 0.18 | 0.6 | 0% | 15.1 | 29.4 | 1.4 | 629.9 | 0 |
+| restore-cpu | 60 | 1 | 0.80 | 0.0 | 0% | 34.6 | 49.2 | 1.4 | 629.9 | 0 |
+| restore-disk | 60 | 1 | 0.80 | 0.0 | 0% | 124.4 | 139.4 | 3.0 | 629.9 | 0 |
+| restore-cpu-fp8 | 60 | 5 | 0.60 ± 0.20 | 0.8 | 0% | 31.2 | 45.6 | 3.2 | 371.3 | 0 |
+| none | 200 | 5 | 0.12 ± 0.18 | 0.8 | 0% | - | - | - | - | 0 |
+| fresh | 200 | 3 | 0.07 ± 0.12 | 0.3 | 100% | - | 322.1 | 3.1 | - | 0 |
+| text | 200 | 5 | 0.48 ± 0.30 | 0.2 | 100% | - | 696.1 | 2.1 | - | 0 |
+| restore-gpu | 200 | 5 | 0.24 ± 0.26 | 0.2 | 0% | 14.6 | 28.2 | 3.1 | 1183.4 | 0 |
+| restore-cpu | 200 | 1 | 0.00 | 0.0 | 0% | 54.5 | 68.4 | 1.4 | 1183.4 | 0 |
+| restore-disk | 200 | 1 | 0.00 | 0.0 | 0% | 182.7 | 196.9 | 1.3 | 1183.4 | 0 |
+| restore-cpu-fp8 | 200 | 5 | 0.08 ± 0.11 | 0.6 | 0% | 48.9 | 63.6 | 1.4 | 648.0 | 0 |
 
-Reading notes:
-
-- `restore-cpu` and `restore-disk` ran **one seed** (seed 1). Their 0.80 and 0.00 are single runs, not means. They restore the same bit-identical state as `restore-gpu`, and `restore-gpu` seed 1 also scored 0.80 at 65.75 s and 0.00 at 206.5 s.
-- The paper's Table A1 is this table rounded to whole milliseconds and MiB (e.g. fresh 324.5 → "325").
+Two notes apply to this table. First, `restore-cpu` and `restore-disk` ran one seed (seed 1), so their values of 0.80 and 0.00 are single runs rather than means. They restore the same bit-identical state as `restore-gpu`, and seed 1 of `restore-gpu` also scored 0.80 at 65.75 s and 0.00 at 206.5 s. Second, Table VI of the paper is this table rounded to whole milliseconds and MiB (for example, fresh 324.5 → "325").
 
 ## 4. Age sweep (90 runs)
 
-Source: [`../results-summary/age_sweep/summary.md`](../results-summary/age_sweep/summary.md), verbatim. Each run asks the same recall question right after the boundary ("Sorry, quick check before we go on: could you remind me what you know about me so far?") and scores only the 18.1 s that follow (6.1 s of question + 12 s of reply window).
+Source: [`../results-summary/age_sweep/summary.md`](../results-summary/age_sweep/summary.md), reproduced without its final `$ per 1k reconnects` column. Each run asks the same recall question immediately after the boundary ("Sorry, quick check before we go on: could you remind me what you know about me so far?") and scores only the following 18.1 s (6.1 s of question and a 12 s reply window).
 
-| mode | at (s) | n | recall (mean ± sd) | repeats | re-greet | restore ms p50 | reconnect ms p50 | first audio ms p50 | snapshot MiB | errors | $ per 1k reconnects |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| none | 60 | 5 | 0.28 ± 0.23 | 0.0 | 0% | - | - | - | - | 0 | - |
-| fresh | 60 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 326.1 | 2.0 | - | 0 | 0.19 |
-| text | 60 | 5 | 0.56 ± 0.38 | 0.2 | 100% | - | 633.5 | 3.1 | - | 0 | 0.37 |
-| restore-gpu | 60 | 5 | 0.56 ± 0.26 | 0.0 | 0% | 29.2 | 45.0 | 3.0 | 629.9 | 0 | 0.03 |
-| none | 120 | 5 | 0.68 ± 0.11 | 0.2 | 0% | - | - | - | - | 0 | - |
-| fresh | 120 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 323.3 | 1.8 | - | 0 | 0.19 |
-| text | 120 | 5 | 0.64 ± 0.26 | 0.0 | 100% | - | 652.2 | 1.4 | - | 0 | 0.38 |
-| restore-gpu | 120 | 5 | 0.52 ± 0.18 | 0.0 | 0% | 28.4 | 43.3 | 1.4 | 935.9 | 0 | 0.03 |
-| none | 150 | 5 | 0.36 ± 0.17 | 0.4 | 0% | - | - | - | - | 0 | - |
-| fresh | 150 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 327.1 | 1.5 | - | 0 | 0.19 |
-| text | 150 | 5 | 0.44 ± 0.30 | 0.0 | 100% | - | 697.2 | 3.0 | - | 0 | 0.41 |
-| restore-gpu | 150 | 5 | 0.64 ± 0.09 | 0.2 | 0% | 17.3 | 33.5 | 1.5 | 1131.4 | 0 | 0.02 |
-| none | 200 | 5 | 0.56 ± 0.09 | 0.2 | 0% | - | - | - | - | 0 | - |
-| fresh | 200 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 328.8 | 3.1 | - | 0 | 0.19 |
-| text | 200 | 5 | 0.52 ± 0.23 | 0.0 | 100% | - | 697.6 | 1.4 | - | 0 | 0.41 |
-| restore-gpu | 200 | 5 | 0.44 ± 0.17 | 0.4 | 0% | 14.3 | 29.3 | 3.0 | 1183.4 | 0 | 0.02 |
-| none | 240 | 5 | 0.08 ± 0.18 | 0.0 | 0% | - | - | - | - | 0 | - |
-| fresh | 240 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 329.0 | 3.0 | - | 0 | 0.19 |
-| text | 240 | 5 | 0.52 ± 0.23 | 0.0 | 100% | - | 753.2 | 1.4 | - | 0 | 0.44 |
-| restore-gpu | 240 | 5 | 0.08 ± 0.18 | 0.6 | 0% | 14.8 | 29.4 | 1.4 | 1183.4 | 0 | 0.02 |
+| mode | at (s) | n | recall (mean ± sd) | repeats | re-greet | restore ms p50 | reconnect ms p50 | first audio ms p50 | snapshot MiB | errors |
+|---|---|---|---|---|---|---|---|---|---|---|
+| none | 60 | 5 | 0.28 ± 0.23 | 0.0 | 0% | - | - | - | - | 0 |
+| fresh | 60 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 326.1 | 2.0 | - | 0 |
+| text | 60 | 5 | 0.56 ± 0.38 | 0.2 | 100% | - | 633.5 | 3.1 | - | 0 |
+| restore-gpu | 60 | 5 | 0.56 ± 0.26 | 0.0 | 0% | 29.2 | 45.0 | 3.0 | 629.9 | 0 |
+| none | 120 | 5 | 0.68 ± 0.11 | 0.2 | 0% | - | - | - | - | 0 |
+| fresh | 120 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 323.3 | 1.8 | - | 0 |
+| text | 120 | 5 | 0.64 ± 0.26 | 0.0 | 100% | - | 652.2 | 1.4 | - | 0 |
+| restore-gpu | 120 | 5 | 0.52 ± 0.18 | 0.0 | 0% | 28.4 | 43.3 | 1.4 | 935.9 | 0 |
+| none | 150 | 5 | 0.36 ± 0.17 | 0.4 | 0% | - | - | - | - | 0 |
+| fresh | 150 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 327.1 | 1.5 | - | 0 |
+| text | 150 | 5 | 0.44 ± 0.30 | 0.0 | 100% | - | 697.2 | 3.0 | - | 0 |
+| restore-gpu | 150 | 5 | 0.64 ± 0.09 | 0.2 | 0% | 17.3 | 33.5 | 1.5 | 1131.4 | 0 |
+| none | 200 | 5 | 0.56 ± 0.09 | 0.2 | 0% | - | - | - | - | 0 |
+| fresh | 200 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 328.8 | 3.1 | - | 0 |
+| text | 200 | 5 | 0.52 ± 0.23 | 0.0 | 100% | - | 697.6 | 1.4 | - | 0 |
+| restore-gpu | 200 | 5 | 0.44 ± 0.17 | 0.4 | 0% | 14.3 | 29.3 | 3.0 | 1183.4 | 0 |
+| none | 240 | 5 | 0.08 ± 0.18 | 0.0 | 0% | - | - | - | - | 0 |
+| fresh | 240 | 3 | 0.00 ± 0.00 | 0.0 | 100% | - | 329.0 | 3.0 | - | 0 |
+| text | 240 | 5 | 0.52 ± 0.23 | 0.0 | 100% | - | 753.2 | 1.4 | - | 0 |
+| restore-gpu | 240 | 5 | 0.08 ± 0.18 | 0.6 | 0% | 14.8 | 29.4 | 1.4 | 1183.4 | 0 |
 
-The `at (s)` column holds targets. The real boundaries are 65.75, 114.725, 145.975, 206.5 and 238.5 s.
+The `at (s)` column gives the targets. The actual boundaries are 65.75, 114.725, 145.975, 206.5 and 238.5 s.
 
-### Recall by boundary (the paper's Table 4)
+### Recall by boundary (the paper's Table V)
 
 | Boundary (s) | none | fresh | text replay | restore (GPU) | p (text vs restore) |
 |---|---|---|---|---|---|
@@ -150,9 +142,9 @@ The `at (s)` column holds targets. The real boundaries are 65.75, 114.725, 145.9
 | 206.5 | 0.56 ± 0.09 | 0.00 | 0.52 ± 0.23 | 0.44 ± 0.17 | 0.76 |
 | **238.5** | **0.08 ± 0.18** | 0.00 | **0.52 ± 0.23** | **0.08 ± 0.18** | **0.024** |
 
-### Which facts were recalled (age sweep, runs that hit each fact)
+### Recall by fact
 
-Computed from `results-summary/age_sweep/runs.jsonl`. Each cell is the number of runs (out of 5) in which the fact was matched.
+Computed from `results-summary/age_sweep/runs.jsonl`. Each cell gives the number of runs (out of 5) in which the fact was matched.
 
 | Boundary | Mode | name | experience | main language | last project | notice period |
 |---|---|---|---|---|---|---|
@@ -166,17 +158,17 @@ Computed from `results-summary/age_sweep/runs.jsonl`. Each cell is the number of
 | 238.5 | text | 4 | 4 | 3 | 2 | 0 |
 | 238.5 | restore-gpu | 0 | 1 | 1 | 0 | 0 |
 
-Restored and uninterrupted sessions almost never say the candidate's name. Text replay usually does, because its prompt contains "name: Arjun Mehta". At 238.5 s the restore and `none` rows are identical, fact for fact.
+Restored and uninterrupted sessions rarely stated the candidate's name, whereas text replay usually did, since its prompt contains "name: Arjun Mehta". At 238.5 s the restore and `none` rows are identical fact for fact.
 
 ## 5. Key findings
 
 ### Exact restore
 
-GPU, pinned-CPU and disk restores reproduce the next 20 steps exactly, with CUDA graphs on and off, including after the ring wraps (section 2). In the experiments, every restore was served from memory (`restore_source: memory` in all restore runs). No run needed a cold disk load.
+GPU, pinned-CPU and disk restores reproduced the next 20 steps exactly, with CUDA graphs enabled and disabled, including after the ring wraps (Section 2). In the experiments every restore was served from memory (`restore_source: memory` in all restore runs), and no run required a cold load from disk.
 
-### Reconnect latency and cost
+### Reconnect latency
 
-Pooled over both experiments (recomputed from `runs.jsonl`; matches the paper's Figure 1):
+The following values are pooled over both experiments, recomputed from `runs.jsonl`, and match Figure 1 of the paper:
 
 | Mode | Runs | Reconnect p50 (ms) | Max (ms) | Restore p50 (ms) |
 |---|---|---|---|---|
@@ -187,11 +179,11 @@ Pooled over both experiments (recomputed from `runs.jsonl`; matches the paper's 
 | fresh | 21 | 326.1 | 486.1 | - |
 | text replay | 35 | 676.9 | 825.2 | - |
 
-- GPU restore costs about **$0.02** of GPU time per thousand reconnects and text replay about **$0.39** (pooled medians × $2.10/h; per-cell values are in the tables).
-- Text replay's reconnect grows with how late the drop is. In the age sweep its p50 rises from 633.5 ms at 65.75 s to 753.2 ms at 238.5 s. Its prompt lists every question asked so far, so the prefill gets longer. Fresh stays at about 322 to 329 ms.
-- Restore time does not grow once the ring is full (14 to 15 ms GPU restore at 206.5 and 238.5 s). In the age sweep the GPU restore p50 was higher at 65.75 and 114.7 s (29.2, 28.4 ms) than in the main experiment at 65.75 s (15.1 ms). The data does not say why. Note that the age sweep's `env.json` reports a different GPU model (section 12).
-- `lock_wait_ms` (waiting for the previous connection's save) was about 0.005 ms in every restore run, so the save never delayed a reconnect here.
-- `first_audio_ms` is 1 to 3 ms in every mode. After the handshake, audio starts almost at once.
+The reconnect time of text replay increases with the boundary. In the age sweep its median rises from 633.5 ms at 65.75 s to 753.2 ms at 238.5 s, because the replay prompt lists every question asked so far and its prefill therefore lengthens. Fresh sessions remain between about 322 and 329 ms.
+
+Restore time does not increase once the ring is full (a GPU restore takes 14 to 15 ms at 206.5 and 238.5 s). In the age sweep the median GPU restore was higher at 65.75 and 114.7 s (29.2 and 28.4 ms) than in the main experiment at 65.75 s (15.1 ms). The data do not identify the cause; the two experiments ran on different A100 variants (40 GB for the main experiment, 80 GB for the age sweep).
+
+`lock_wait_ms`, the time spent waiting for the previous connection's save, was about 0.005 ms in every restore run, so saving never delayed a reconnect in these experiments. `first_audio_ms` was between 1 and 3 ms in every mode, so audio resumes almost immediately after the handshake.
 
 ### Snapshot size
 
@@ -202,9 +194,9 @@ Pooled over both experiments (recomputed from `runs.jsonl`; matches the paper's 
 | 146.0 s | | 1131.4 | |
 | 206.5 s and later | full ring (2048) | 1183.4 | 648.0 |
 
-A full-ring snapshot (1183 MiB, or 648 MiB in float8) bounds how many idle sessions one GPU or host can hold.
+The size of a full-ring snapshot (1183 MiB, or 648 MiB in float8) limits the number of idle sessions that one GPU or host can retain. The paper (Section VI-C) identifies tiering of idle snapshots from GPU to host memory and disk, as text serving systems do for KV caches ([CachedAttention (Gao et al., 2024)](10-references.md#cachedattention); [Mooncake (Qin et al., 2024)](10-references.md#mooncake)), as the relevant design axis.
 
-### No restart of the dialogue
+### Re-greeting
 
 | Group | Re-greeted |
 |---|---|
@@ -212,9 +204,9 @@ A full-ring snapshot (1183 MiB, or 648 MiB in float8) bounds how many idle sessi
 | `none` | 0 of 35 |
 | `fresh` + `text` | **56 of 56** |
 
-Text replay re-greets every time, even though its prompt ends with "Continue the interview; do not greet again." Short excerpts from the run records (text after the boundary, `record.json`):
+Text replay re-greeted the user in every run, although its prompt ends with "Continue the interview; do not greet again." The following excerpts are taken from the run records (text after the boundary, `record.json`):
 
-| Run | Model says (start of the reply) |
+| Run | Model output (start of the reply) |
 |---|---|
 | main `restore-gpu-060-s1` | "Sure, Arjun. You have 3 years of Rust experience, most recently working on a payment service. Your notice period is 45 days, …" |
 | main `text-060-s1` | "Hello, thank you for calling Northwind Robotics. Sure thing. My name is Priya. I' speaking with Arjun. …" |
@@ -222,13 +214,13 @@ Text replay re-greets every time, even though its prompt ends with "Continue the
 | age sweep `restore-gpu-060-s2` | "Of course, Arjun. You told me you have 3 years of experience working mostly in Rust, and your last project was a payment reconciliation service. …" |
 | age sweep `text-060-s2` | "Hello, Northwind Robotics. Sure, no problem. Just to confirm, your name is Arjun. …" |
 
-(Apostrophe glitches such as "I' speaking" are in the model's text stream as recorded.)
+Apostrophe errors such as "I' speaking" occur in the model's text stream as recorded.
 
-### Recall is bounded by the model's memory
+### Recall after restore
 
-Up to 206.5 s, restore and text replay recall within noise of each other (p ≥ 0.3). At 238.5 s restore falls to 0.08, exactly the uninterrupted session's level, while text replay keeps 0.52 (p = 0.024). The main experiment points the same way at 206.5 s (restore 0.24, text 0.48, none 0.12; p = 0.31, not significant).
+Up to 206.5 s, restore and text replay did not differ significantly in recall (p ≥ 0.3). At 238.5 s, recall after restore fell to 0.08, the same as the uninterrupted session, while text replay retained 0.52 (p = 0.024). The main experiment shows the same direction at 206.5 s (restore 0.24, text replay 0.48, none 0.12; p = 0.31, not significant).
 
-| Run (age sweep, 238.5 s) | Model says |
+| Run (age sweep, 238.5 s) | Model output |
 |---|---|
 | `restore-gpu-240-s1` | "No problem. It's fine. I onlyve heard a few things, but everything is confirmed. You' all set. Have a great day!" |
 | `none-240-s1` | "You mentioned backend experience, Python, and a few projects. That's all I' got. Have a great day!" |
@@ -236,24 +228,22 @@ Up to 206.5 s, restore and text replay recall within noise of each other (p ≥ 
 
 ## 6. The crossover between 207 and 239 s
 
-**Observation.** In the age sweep, text replay overtakes restore between the 206.5 s and 238.5 s boundaries. Restore tracks the `none` control throughout. At 238.5 s they are identical (0.08 ± 0.18, the same per-fact hits).
+In the age sweep, text replay overtakes restore between the 206.5 s and 238.5 s boundaries. Restore follows the `none` control at every boundary, and at 238.5 s the two are identical (0.08 ± 0.18, with the same per-fact matches). The comment in `age_sweep.yaml` had predicted the crossover near `(2048 − pinned prompt frames) / 12.5` ≈ 123 s, on the assumption that the prompt fills the 512-frame cap; the observed crossover occurs considerably later.
 
-**Prediction versus observation.** The `age_sweep.yaml` comment predicted the crossover near `(2048 − pinned prompt frames) / 12.5` ≈ 123 s, assuming the prompt fills the 512-frame cap. It came much later.
+The paper (Section VI-A) offers an explanation based on the attention window, which it presents as a hypothesis that has not been tested directly:
 
-**Window explanation (a hypothesis, as stated in the paper, §6.1; not tested directly):**
+1. The ring KV cache holds 2048 positions (163.84 s at 12.5 frames/s). The system prompt is pinned at the start of the cache, similar to the attention sinks of [StreamingLLM (Xiao et al., 2024)](10-references.md#streamingllm), and the remaining positions form a sliding window in the sense of [Longformer (Beltagy et al., 2020)](10-references.md#longformer).
+2. From the server's frame counter, the paper estimates that the prompt occupied about 120 frames. This leaves a sliding window of about (2048 − 120) / 12.5 ≈ 154 s of conversation. The estimate is consistent with the 630 MiB snapshot "after 942 frames" at 65.75 s: 65.75 × 12.5 ≈ 822 frames + ~120.
+3. The candidate's facts are stated between 0 and 44.1 s, so they would leave the window between about 154 and 198 s. Recall at 206.5 s is nevertheless still high for restore (0.44) and `none` (0.56).
+4. After the recap request at 65.75 s, the model restated the facts itself at about 71 to 83 s. This recap would keep them within the window until roughly 225 to 237 s. By 238.5 s the recap has also been evicted, and recall drops for both restore and the control.
 
-1. The ring KV cache holds 2048 positions (163.84 s at 12.5 frames/s). The system prompt is pinned at the start.
-2. The paper estimates from the server's frame counter that the prompt took about **120 frames**. That leaves a sliding window of about (2048 − 120) / 12.5 ≈ **154 s** of conversation. This also fits the 630 MiB snapshot "after 942 frames" at 65.75 s: 65.75 × 12.5 ≈ 822 frames + ~120.
-3. The candidate's facts end at 44.1 s, so they would leave the window by about **198 s**. Yet recall at 206.5 s is still high for restore (0.44) and `none` (0.56).
-4. The explanation the paper offers: after the recap request at 65.75 s, the model restated the facts itself at about **71 to 83 s**. That recap keeps them in the window until roughly **225 to 237 s**. By 238.5 s the recap has also left, and both curves drop.
+Under this explanation, restore can recall only what the uninterrupted session still holds, whereas text replay does not depend on the model's memory, because the facts are placed in the pinned prompt. The paper concludes that the two methods are complementary and proposes a hybrid that restores the exact state and adds to the pinned prompt only the facts that have aged out of the window, combining state restore with summary-based memory ([Wang et al., 2023](10-references.md#recsum); [MemGPT (Packer et al., 2023)](10-references.md#memgpt)). The hybrid was neither built nor measured.
 
-So restore can recall only what the uninterrupted session still holds. Text replay does not depend on the model's memory, because the facts sit in the pinned prompt. The paper's conclusion is that the two are complementary: restore the exact state, and add to the pinned prompt only the facts that have aged out of the window. That hybrid was not built or measured.
-
-**Training length caveat.** PersonaPlex was trained on sequences of at most 2048 frames (163.84 s). Every boundary after that (206.5 and 238.5 s) runs the model past its training length, in every mode. That is why each mode is compared with the `none` control at the same point.
+The ring KV cache holds 2048 frames (163.84 s). Every boundary beyond that length (206.5 and 238.5 s) falls after the ring has wrapped, which affects every mode, which is why each mode is compared with the `none` control at the same boundary.
 
 ## 7. Question-wording sensitivity
 
-The main experiment and the age sweep ask different questions at the same boundaries. Up to the boundary, the `none` sessions are the same conversation (same audio, same seeds). Only the question differs:
+The main experiment and the age sweep ask different questions at the same boundaries. Up to the boundary, the `none` sessions of the two experiments are the same conversation (same audio, same seeds); only the question differs.
 
 | Boundary | Question | `none` recall |
 |---|---|---|
@@ -262,7 +252,7 @@ The main experiment and the age sweep ask different questions at the same bounda
 | 206.5 s | main, turn 14: "Sorry, I lost my train of thought. Could you remind me what you already know about my background?" | 0.12 ± 0.18 |
 | 206.5 s | age sweep probe (as above) | 0.56 ± 0.09 |
 
-The same state gives very different recall depending on how the question is worded, and the ranking flips between the two boundaries. The scoring windows are also slightly different (17.2 or 18.55 s against 18.1 s). Recall levels are therefore specific to the question. **Compare modes only under the same question, within one experiment.**
+The same state yields very different recall depending on the wording of the question, and the ordering of the two questions reverses between the boundaries. The scoring windows also differ slightly (17.2 or 18.55 s against 18.1 s). Recall levels are therefore specific to the question, and modes are compared only under the same question within one experiment.
 
 ## 8. float8 snapshots
 
@@ -274,11 +264,11 @@ The same state gives very different recall depending on how the question is word
 | Restore p50 (fp8) | 31.2 ms | 48.9 ms |
 | Re-greet | 0% | 0% |
 
-float8 storage roughly halves the snapshot but is not exact (smoke test: 1/20 and 0/20 matching steps). Recall was close to the exact tiers at 65.75 s and lower at 206.5 s (0.08 against 0.24). Neither difference is significant with 5 runs each (recomputed p = 0.76 and 0.41). The paper compares 0.60 at 65.75 s with "the exact tiers" generally. Against the 5-seed GPU tier it is 0.60 vs 0.52. One transcript at 206.5 s (`restore-cpu-fp8-200-s1`) wraps up without any facts: "No problem, we'll Oh yes, thanks. Everything is confirmed. Have a great day!"
+Float8 storage roughly halves the snapshot but is not exact (1/20 and 0/20 matching steps in the smoke test). Its recall was close to that of the GPU tier at 65.75 s (0.60 against 0.52) and lower at 206.5 s (0.08 against 0.24). Neither difference is significant with five runs each (recomputed p = 0.76 and 0.41). One transcript at 206.5 s (`restore-cpu-fp8-200-s1`) concludes without any facts: "No problem, we'll Oh yes, thanks. Everything is confirmed. Have a great day!" Quantization is effective for text KV caches ([KIVI (Liu et al., 2024)](10-references.md#kivi)); the paper (Section VI-C) argues that when the cache holds the conversation, it should also be evaluated against exactness.
 
 ## 9. Statistics
 
-The paper uses **two-sided exact permutation tests on per-run recall, 5 runs against 5**: all C(10,5) = 252 splits of the pooled ten values, with p = the share whose |difference of means| is at least the observed one. They were recomputed for this page from `results-summary/*/runs.jsonl` with a short local script (not in the repo). The paper's values are reproduced exactly:
+The paper uses two-sided exact permutation tests ([Good (2005)](10-references.md#good)) on per-run recall, five runs against five. The test enumerates all C(10,5) = 252 splits of the ten pooled values, and p is the proportion of splits whose absolute difference of means is at least the observed one. The tests were recomputed for this page from `results-summary/*/runs.jsonl` with a short local script that is not in the repository, and the recomputation reproduces the paper's values exactly:
 
 | Comparison | Per-run recall | p |
 |---|---|---|
@@ -290,7 +280,7 @@ The paper uses **two-sided exact permutation tests on per-run recall, 5 runs aga
 | Main 65.75 s, text vs restore | [0.8, 0.8, 0.4, 0.6, 0.6]; [0.8, 0.4, 0.6, 0.4, 0.4] | 0.476 |
 | Main 206.5 s, text vs restore | [0.6, 0.4, 0.8, 0.0, 0.6]; [0.0, 0.2, 0.0, 0.6, 0.4] | 0.310 |
 
-Other comparisons the recomputation produced. The paper does not report these, and they are uncorrected:
+The recomputation also produced the following comparisons, which the paper does not report. They are uncorrected:
 
 | Comparison | p |
 |---|---|
@@ -300,40 +290,39 @@ Other comparisons the recomputation produced. The paper does not report these, a
 | Main 65.75 s, fp8 vs restore-gpu | 0.762 |
 | Main 206.5 s, fp8 vs restore-gpu | 0.405 |
 
-With 5 runs per group, the smallest p a 5-vs-5 exact test can give is 2/252 ≈ 0.008. More than ten tests have been run across these tables, and none are corrected for multiple testing. One p near 0.04 among them is weak evidence. The 238.5 s result is the only one the paper calls significant. Read it as "consistent with the window explanation", not as proof of it.
+With five runs per group, the smallest p-value that a 5-against-5 exact test can produce is 2/252 ≈ 0.008. More than ten tests have been run across these tables, and none is corrected for multiple comparisons, so a single p-value near 0.04 among them is weak evidence. The 238.5 s result is the only one that the paper describes as significant, and it should be read as consistent with the window explanation of Section 6 rather than as a demonstration of it.
 
 ## 10. Limitations
 
-From the paper (§7) and the README:
+The following limitations are taken from Section VII of the paper and from the project's own records.
 
-- **Scale.** One model, one scripted interview, one synthetic candidate voice, five seeds per cell (three for `fresh`, one for the CPU and disk tiers in main). Most recall differences before 207 s are within noise.
-- **Scoring is heuristic.** Recall is a whole-word keyword match. It misses paraphrases ("45 day notice" does not match `45 days`, as in age sweep `text-240-s4`) and accepts invented facts: two `fresh` runs in main (`fresh-060-s1`, `fresh-200-s3`) scored `experience` without ever hearing it. Re-greeting is a word list. Repeats use a 0.8 string-similarity threshold. Transcripts were spot-checked by hand.
-- **The user track does not react.** It is a fixed recording.
-- **The text summary is a best case.** It comes from the script, not from what the model understood.
-- **Voice out of distribution.** The candidate is rendered with Kokoro. The released checkpoint was trained on Chatterbox-generated and Fisher speech (README). This affects every mode alike.
-- **Past the training length.** Disconnects after 164 s run the model beyond the 2048-frame training length.
-- **Restore is not a replay of the control.** The RNG state is restored too, but the input around the drop differs (the last few frames before the disconnect are not delivered, and audio resumes after the gap), so sampled output after a reconnect can differ from an uninterrupted session's.
-- **Disk restore right after a save** may read from the operating system's page cache, so it can look faster than a cold read (README).
-- **One session at a time**, as in PersonaPlex. No batching.
+- The scale is small: one model, one scripted interview, one synthetic candidate voice, and five seeds per cell (three for `fresh`, one for the CPU and disk tiers in the main experiment). Most recall differences before 207 s are within noise.
+- Scoring is heuristic. Recall is a whole-word keyword match, which misses paraphrases ("45 day notice" does not match `45 days`, as in age sweep `text-240-s4`) and accepts invented facts: two `fresh` runs in the main experiment (`fresh-060-s1`, `fresh-200-s3`) were credited with `experience` without having heard it. Re-greeting is detected with a word list, and repeated questions with a string-similarity threshold of 0.8. Transcripts were spot-checked by hand.
+- The user track does not react to the model; it is a fixed recording.
+- The text-replay summary is a best case, since it is taken from the script rather than from what the model understood.
+- The candidate voice, rendered with Kokoro, differs from the speech the model was trained on; the released checkpoint was trained on Chatterbox-generated and Fisher speech. This affects every mode alike.
+- Disconnects after 164 s occur after the 2048-frame ring has wrapped.
+- Restore does not replay the control. The RNG state is restored as well, but the audio frames the model receives immediately after the boundary are likely not bit-identical to those of the uninterrupted stream, because new Opus streams are opened on reconnect (no samples were dropped), so sampled output after a reconnect can differ from that of an uninterrupted session.
+- A disk restore immediately after a save may be served from the operating system's page cache and can therefore appear faster than a cold read.
+- The server handles one session at a time, as PersonaPlex does, without batching.
 
 ## Not run
 
-Within the $30 budget, these were planned and built but not run (paper §7; configs in [`../experiments/`](../experiments/)):
+The following items were planned, and in two cases implemented as configs, but were not run in this study (paper, Section VII; configs in [`../experiments/`](../experiments/)):
 
 | Not run | Config | What it would measure |
 |---|---|---|
-| Restore into a new server process | `newproc.yaml` (20 runs) | `restore-disk` against `restore-disk-newproc`: whether a snapshot survives a server restart, and the restart's cost |
+| Restore into a new server process | `newproc.yaml` (20 runs) | `restore-disk` against `restore-disk-newproc`: whether a snapshot survives a server restart, and the cost of the restart. A run was in progress at the time of writing; no results are reported here. |
 | Larger pinned prompts | `cap_sweep.yaml` (6 runs × caps 512/768/1024) | How much re-sent text fits, and the step-time cost of a larger cap |
-| Moving a session across machines | none | Restore on a different host. The README notes that newproc would only restore from the same container's local disk. |
-| The hybrid (restore + re-pinned aged-out facts) | none | The paper's proposed next step |
+| Moving a session across machines | none | Restore on a different host. A newproc run restores only from the local disk of the same container. |
+| The hybrid (restore + re-pinned aged-out facts) | none | The next step proposed in the paper |
 
 ## 12. Where sources disagree
 
 | Topic | What differs | Which to trust |
 |---|---|---|
-| Package name in records | `env.json` key `"plexrestore": "0.1.0"`; `config.yaml` script path `/root/plexrestore/...` | Old project name at run time. Today's code writes `"duplexresume"` and `/root/duplexresume`. |
-| Rounding | Paper Table A1 rounds `summary.md` (e.g. 324.5 → 325 ms, 629.9 → 630 MiB) | Same data. |
+| Package name in records | `env.json` key `"plexrestore": "0.1.0"`; `config.yaml` script path `/root/plexrestore/...` | Old project name at run time. The current code writes `"duplexresume"` and `/root/duplexresume`. |
+| Rounding | Paper Table VI rounds `summary.md` (e.g. 324.5 → 325 ms, 629.9 → 630 MiB) | Same data. |
 | Facts end time | Script comment "about the first 40 s"; paper "first 44 s" | Rendered timing: 44.1 s. |
-| Cost basis | The paper says cost = reconnect time × price. The code subtracts `lock_wait_ms` and adds `restart_ms`. | Same result here (lock wait ≈ 0.005 ms, no restarts). |
 
-Two things in the paper could not be checked against `results-summary/`: the ~120-frame prompt estimate (inferred by the paper from the server's frame counter, which the summary does not include), and the timing of the model's recap at 71 to 83 s, which depends on reading per-run transcripts. The $20.17 total and the $30 budget appear only in the paper.
+Two statements in the paper could not be checked against `results-summary/`: the estimate of about 120 prompt frames, which the paper infers from the server's frame counter and which the summary does not include, and the timing of the model's recap at 71 to 83 s, which depends on reading per-run transcripts.
