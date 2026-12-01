@@ -282,7 +282,7 @@ what is in memory       prompt + everything said     prompt + last ~154 s only
 ```
 
 The estimate of about 198 s follows from equation (1) of the paper,
-t_evict(τ) = τ + (W − P)/f, and is discussed in Section VI-A and shown in Fig. 2. Because restore
+t_evict(τ) = τ + (W − P)/f, and is discussed in Section VI-A and shown in Fig. 3. Because restore
 reproduces the state of the uninterrupted session, a restored session can recall only what that
 session still holds. In the original script the model restates the facts itself at about 71 to
 83 s, which keeps them attendable until about 225 to 237 s, and recall after restore falls only at

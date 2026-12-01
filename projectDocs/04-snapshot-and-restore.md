@@ -527,11 +527,11 @@ graphs and 318.0/373.0 ms without.
 
 | Quantity | Value | Source in the paper |
 |---|---|---|
-| Snapshot after 942 frames (disconnect at 65.75 s) | 630 MiB exact, 371 MiB fp8 | Section III-A; Appendix A, Table VII |
-| Snapshot at the 206.5 s disconnect (ring full) | 1183 MiB exact, 648 MiB fp8 | Appendix A, Table VII; Section V-C |
+| Snapshot after 942 frames (disconnect at 65.75 s) | 630 MiB exact, 371 MiB fp8 | Section III-A; Appendix A, Table IX |
+| Snapshot at the 206.5 s disconnect (ring full) | 1183 MiB exact, 648 MiB fp8 | Appendix A, Table IX; Section V-C |
 | GPU restore, median | 15.7 ms | Section V-C |
-| Reconnect (client reconnect to handshake), median | restore GPU 31, CPU 59, CPU fp8 61, disk 168; fresh 326; text replay 677 ms | Fig. 1 |
-| Reconnect maxima | 47, 68, 64, 197, 486 and 825 ms (same order) | Fig. 1 caption |
+| Reconnect (client reconnect to handshake), median | restore GPU 31, CPU 59, CPU fp8 61, disk 168; fresh 326; text replay 677 ms | Fig. 2 |
+| Reconnect maxima | 47, 68, 64, 197, 486 and 825 ms (same order) | Fig. 2 caption |
 | Disk restore, same process / new process, median reconnect | 235 / 257 ms at 65.75 s, 404 / 426 ms at 206.5 s | Section V-B |
 | Disk restore on another machine, median reconnect | 10.4 s at 65.75 s, 6.4 s at 206.5 s | Section V-B |
 | Hybrid, median reconnect | 36 ms at 65.75 s (not applied), 538 ms at 206.5 s, 518 ms at 238.5 s | Section V-G |

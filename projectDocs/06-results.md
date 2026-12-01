@@ -105,7 +105,7 @@ Source: [`../results-summary/main/summary.md`](../results-summary/main/summary.m
 | restore-disk | 200 | 1 | 0.00 | 0.0 | 0% | 182.7 | 196.9 | 1.3 | 1183.4 | 0 |
 | restore-cpu-fp8 | 200 | 5 | 0.08 ± 0.11 | 0.6 | 0% | 48.9 | 63.6 | 1.4 | 648.0 | 0 |
 
-Two notes apply to this table. First, `restore-cpu` and `restore-disk` ran one seed (seed 1), so their values of 0.80 and 0.00 are single runs rather than means. They restore the same bit-identical state as `restore-gpu`, and seed 1 of `restore-gpu` also scored 0.80 at 65.75 s and 0.00 at 206.5 s. Second, Table VII of the paper is this table rounded to whole milliseconds and MiB (for example, fresh 324.5 → "325").
+Two notes apply to this table. First, `restore-cpu` and `restore-disk` ran one seed (seed 1), so their values of 0.80 and 0.00 are single runs rather than means. They restore the same bit-identical state as `restore-gpu`, and seed 1 of `restore-gpu` also scored 0.80 at 65.75 s and 0.00 at 206.5 s. Second, Table IX of the paper is this table rounded to whole milliseconds and MiB (for example, fresh 324.5 → "325").
 
 ## 4. Age sweep (165 runs, ten seeds per boundary)
 
@@ -437,7 +437,7 @@ Every experiment prepared in [`../experiments/`](../experiments/) was run. The p
 | Topic | What differs | Which to trust |
 |---|---|---|
 | Package name in records | `env.json` key `"plexrestore": "0.1.0"` and `config.yaml` script path `/root/plexrestore/...` in `main` and `age_sweep` | Old project name at run time. The later experiments and the current code write `"duplexresume"` and `/root/duplexresume`. |
-| Rounding | Paper Table VII rounds `summary.md` (e.g. 324.5 → 325 ms, 629.9 → 630 MiB); the paper writes 145.9 s for the recap ablation's 145.875 s boundary | Same data. |
+| Rounding | Paper Table IX rounds `summary.md` (e.g. 324.5 → 325 ms, 629.9 → 630 MiB); the paper writes 145.9 s for the recap ablation's 145.875 s boundary | Same data. |
 | Facts end time | Script comment "about the first 40 s"; paper "first 44 s" | Rendered timing: 44.1 s. |
 | GPU of the cap sweep | The paper lists the cap sweep among the 40 GB experiments, but `results-summary/cap_sweep-768/env.json` records `NVIDIA A100-SXM4-80GB` (the 512 and 1024 calls record 40 GB) | `env.json` for the 768 call. The outputs were identical across the three caps, so the result is unaffected. |
 | Config comments | `age_sweep_late.yaml` and `age_sweep.yaml` quote the five-seed result (0.52 against 0.08) that motivated them | The results in `results-summary/` and the ten-seed values on this page. |
