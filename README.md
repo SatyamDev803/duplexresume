@@ -40,11 +40,11 @@ analysis are in [projectDocs/06-results.md](projectDocs/06-results.md).
 
 | | Restore (GPU) | Text replay | Fresh session | Hybrid (GPU) |
 |---|---|---|---|---|
-| Output after restore matches the original | 20 of 20 steps (also CPU, disk; float8 does not) | n/a | n/a | n/a |
+| Output after restore matches the original | 20 of 20 steps (also CPU, disk; after the ring wraps, tested on pinned CPU only; float8 does not) | n/a | n/a | n/a |
 | Disk restore in a new process or on another machine | token for token identical to a same-process disk restore (10 of 10 seed pairs each) | n/a | n/a | n/a |
 | Median reconnect time | **31 ms** | 677 ms | 326 ms | 36 ms at 66 s (plain restore); 538 and 518 ms at 207 and 239 s |
 | Greeted the user again | **0 of 154 runs** (all tiers, processes, machines and the hybrid) | 76 of 79 | 21 of 21 | **0 of 30** (included in the 154) |
-| Recall of 5 early facts, drop at 66 to 207 s (10 seeds) | not significantly different from text replay (Holm-corrected p ≥ 0.10) | not significantly different from restore | 0 | 0.40 at 66 s, **0.74** at 207 s |
+| Recall of 5 early facts, drop at 66 to 207 s (10 seeds) | not significantly different from text replay (Holm-corrected p > 0.05) | not significantly different from restore | 0 | 0.40 at 66 s, **0.74** at 207 s |
 | Recall of 5 early facts, drop at 239 s (10 seeds) | 0.08 (no drop: 0.10) | **0.56** (Holm-corrected p = 0.007 against restore) | 0 | **0.58** |
 | Full-ring snapshot | 1183 MiB (648 MiB in float8) | n/a | n/a | 1183 MiB |
 
@@ -58,15 +58,19 @@ Findings:
   process and on a second GPU machine, the model's text after the reconnect was identical token
   for token to that of a same-process disk restore of the same seed. A new process added about
   20 ms to the reconnect (257 and 426 ms against 235 and 404 ms). Moving the snapshot through
-  shared network storage to another machine made the reconnect take 10.4 and 6.4 s at the two
-  boundaries (66 and 207 s), which is too slow for a seamless reconnect.
+  shared network storage to another machine interrupted the session for a median of 17.4 and
+  19.3 s from disconnect to handshake (the relocation ran inside the 5 s gap) at the two boundaries (66 and 207 s): 7.2 and 12.0 s to make the
+  snapshot visible on the second machine, then a reconnect of 10.4 and 6.4 s. That is too slow
+  for a seamless reconnect.
 - Restore cannot recover information that the model itself has forgotten. With ten seeds per
   boundary, recall after restore did not differ significantly from text replay for disconnects
   up to 207 s, but at 239 s it fell to 0.08, close to an uninterrupted session (0.10), while
-  text replay kept 0.56 (p = 0.001, Holm-corrected p = 0.007). Removing the model's own recap of
-  the facts from the script lowered recall after restore at 207 s from 0.44 to 0.08, which
-  confirms that the recap, not the time at which the facts were stated, sets the point at which
-  restore loses them.
+  text replay kept 0.56 (p = 0.001, Holm-corrected p = 0.007). In a five-seed ablation, removing
+  the model's own recap of the facts from the script lowered recall after restore at 207 s from
+  0.44 to 0.08 (uncorrected p = 0.024), which is consistent with the recap keeping the facts
+  available. Against our stated prediction, recall after restore also fell at 146 s (0.64 to
+  0.32), where the facts are still in the window, so the ablation does not isolate eviction as
+  the cause.
 - The two methods fail under complementary conditions, and the hybrid combines them. It restores
   the exact state and splices a summary of all facts stated so far into the pinned prompt. It
   recalled 0.74 at 207 s and 0.58 at 239 s, not significantly different from text replay, with
@@ -155,8 +159,11 @@ favors both. Disconnects after about 154 s occur after the ring KV cache has wra
 affects every mode, so modes are compared against the uninterrupted control at the same boundary.
 The cross-machine experiment moved snapshots through network storage rather than directly between
 machines, and its reconnects passed through a TLS tunnel, so its latency is an upper bound. The
-recap ablation changes one turn of the script, and the cap sweep could not test longer prompts,
-because the replay prompt of this script never reached the smallest cap. Details:
+hybrid ran in a separate experiment (40 GB cards) from the age-sweep modes it is compared with
+(80 GB cards), and same-seed runs differ between experiments, so those comparisons include
+run-to-run variation. Continuity is measured only by re-greeting. The recap ablation changes one
+turn of the script, and the cap sweep could not test longer prompts, because the replay prompt of
+this script never reached the smallest cap. Details:
 [06 Results](projectDocs/06-results.md#10-limitations).
 
 ## Related work

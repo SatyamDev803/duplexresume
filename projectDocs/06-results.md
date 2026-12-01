@@ -2,7 +2,7 @@
 
 This page reports all results of the project: the smoke test (exactness, step time, snapshot size) and the seven experiments, 333 runs in total. The main experiment (50 runs) covers the storage tiers at an early and a late boundary. The age sweep (165 runs, ten seeds per boundary) measures recall as a function of the disconnect boundary, the hybrid experiment (30 runs) evaluates restore combined with a re-pinned fact summary, and the recap ablation (30 runs) tests why restore loses the facts when it does. The new-process and cross-machine experiments (20 runs each) restore disk snapshots in a replaced server process and on another machine, and the cap sweep (18 runs) varies the cap on the pinned prompt. For each result the page states what the measurement supports and where its interpretation is limited.
 
-Restoring PersonaPlex's saved streaming state was exact on the GPU, pinned-CPU and disk tiers, and a disk snapshot restored in a new process or on another machine continued the session token for token. Restore reconnected in a median of 31 ms, compared with 677 ms for text replay, and no restored session re-greeted the user (0 of 154 runs), against 21 of 21 fresh sessions and 76 of 79 text-replay sessions. With ten seeds per boundary, recall of the five facts did not differ significantly between restore and text replay up to the 206.5 s boundary. At 238.5 s, recall after restore fell to 0.08, close to the uninterrupted session (0.10), while text replay retained 0.56 (p = 0.001, Holm-corrected p = 0.007). Removing the model's own recap from the script made recall after restore fall already at 206.4 s, and the hybrid recalled as much as text replay after the ring had wrapped without any re-greeting. All 333 runs completed with 0 errors.
+Restoring PersonaPlex's saved streaming state was exact on the GPU, pinned-CPU and disk tiers, and a disk snapshot restored in a new process or on another machine continued the session token for token. Restore reconnected in a median of 31 ms, compared with 677 ms for text replay, and no restored session re-greeted the user (0 of 154 runs), against 21 of 21 fresh sessions and 76 of 79 text-replay sessions. With ten seeds per boundary, recall of the five facts did not differ significantly between restore and text replay up to the 206.5 s boundary. At 238.5 s, recall after restore fell to 0.08, close to the uninterrupted session (0.10), while text replay retained 0.56 (p = 0.001, Holm-corrected p = 0.007). In a five-seed ablation, removing the model's own recap from the script made recall after restore fall already at 206.4 s (and, unpredicted, also at 145.9 s), and the hybrid recalled as much as text replay after the ring had wrapped without any re-greeting. All 333 runs completed with 0 errors.
 
 The numbers on this page are taken only from [`../results-summary/`](../results-summary/) and the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf), source [`../paper/duplexresume.tex`](../paper/duplexresume.tex)); where the two differ, the page says so. The computation of each metric is described in [05-experiments.md](05-experiments.md#9-metrics-exactly-as-computed).
 
@@ -14,7 +14,7 @@ The numbers on this page are taken only from [`../results-summary/`](../results-
 4. [Age sweep (165 runs, ten seeds per boundary)](#4-age-sweep-165-runs-ten-seeds-per-boundary)
 5. [Key findings](#5-key-findings)
 6. [The crossover between 207 and 239 s](#6-the-crossover-between-207-and-239-s)
-7. [Question-wording sensitivity](#7-question-wording-sensitivity)
+7. [Sensitivity to the recall protocol](#7-sensitivity-to-the-recall-protocol)
 8. [float8 snapshots](#8-float8-snapshots)
 9. [Statistics](#9-statistics)
 10. [Limitations](#10-limitations)
@@ -72,7 +72,7 @@ Each case proceeds as follows: with seed 1 and the system prompt, the model step
 | Steps over the 80 ms budget | 3 | 4520 |
 | Peak GPU memory | 18.70 GiB | 18.69 GiB |
 
-The exact tiers reproduced all 20 steps with and without CUDA graphs, both before and after the 2048-position ring KV cache wraps (2100 frames > 2048). Float8 storage was not exact: 1 of 20 steps matched, and 0 of 20 after the wrap. Without CUDA graphs a step takes about 4× the 80 ms frame budget, so real-time operation requires them. The snapshot grows with the conversation until the ring is full, because before the wrap only the filled positions are saved: 218 MiB after 50 frames and 1183 MiB once the ring is full (see [04-snapshot-and-restore.md](04-snapshot-and-restore.md)).
+The exact tiers reproduced all 20 steps with and without CUDA graphs after 50 frames. After the 2048-position ring KV cache wraps (2100 frames > 2048), only the CPU tiers were tested: the pinned-CPU tier was again exact; the GPU and disk tiers were not tested after the wrap. Float8 storage was not exact: 1 of 20 steps matched, and 0 of 20 after the wrap. Without CUDA graphs a step takes about 4× the 80 ms frame budget, so real-time operation requires them. The snapshot grows with the conversation until the ring is full, because before the wrap only the filled positions are saved: 218 MiB after 50 frames and 1183 MiB once the ring is full (see [04-snapshot-and-restore.md](04-snapshot-and-restore.md)).
 
 ### Pace check
 
@@ -201,7 +201,7 @@ Restored and uninterrupted sessions rarely stated the candidate's name, whereas 
 
 ### Exact restore
 
-GPU, pinned-CPU and disk restores reproduced the next 20 steps exactly, with CUDA graphs enabled and disabled, including after the ring wraps (Section 2). In the main experiment, the age sweep, the hybrid experiment, the recap ablation and the same-process control of the new-process and cross-machine experiments, every restore was served from memory (`restore_source: memory`). The `restore-disk-newproc` and `restore-disk-remote` runs were all cold loads from disk (`disk-cold`), and they too continued the session exactly (below).
+GPU, pinned-CPU and disk restores reproduced the next 20 steps exactly, with CUDA graphs enabled and disabled; after the ring wraps, the pinned-CPU tier was tested and was exact (Section 2). In the main experiment, the age sweep, the hybrid experiment, the recap ablation and the same-process control of the new-process and cross-machine experiments, every restore was served from memory (`restore_source: memory`). The `restore-disk-newproc` and `restore-disk-remote` runs were all cold loads from disk (`disk-cold`), and they too continued the session exactly (below).
 
 ### Restore in a new process and on another machine
 
@@ -220,7 +220,7 @@ Sources: [`../results-summary/newproc/summary.md`](../results-summary/newproc/su
 
 - **Exactness.** In all ten seed pairs of each experiment, the model's text after the reconnect was identical token for token to that of the same-process disk restore (2232 and 2264 tokens in total, paper, Section V-B), and so were the scores, as the identical recall cells show.
 - **New process.** The server was stopped after the save and a new process was started during the gap; the restart took a median of 24 s (`restart_ms`). Once the new process was running, a reconnect cost about 20 ms more than in the same process (257 against 235 ms, and 426 against 404 ms).
-- **Other machine.** A standby server on a second GPU machine restored the snapshot from the Modal Volume. Making the snapshot visible on that machine (`relocate_ms`: a Volume commit, a reload on the standby and its acknowledgement) took a median of 7.2 and 12.0 s before the reconnect, and the cold load itself 9.0 and 5.0 s (`restore_ms`), so the reconnect took 10.4 and 6.4 s. The reconnect also passed through a TLS tunnel. Moving a session through network storage therefore preserved it exactly but is too slow for a seamless reconnect; direct transfer between machines is left to future work (paper, Section VI-C).
+- **Other machine.** A standby server on a second GPU machine restored the snapshot from the Modal Volume. Making the snapshot visible on that machine (`relocate_ms`: a Volume commit, a reload on the standby and its acknowledgement) took a median of 7.2 and 12.0 s before the reconnect, and the reconnect, which includes the cold load (9.0 and 5.0 s, `restore_ms`), took 10.4 and 6.4 s. Per run, `relocate_ms` plus `reconnect_ms` had medians of 17.4 and 19.3 s (range 9.0 to 27.8 s), so the session was interrupted for about 18 s from disconnect to handshake (the relocation ran inside the 5 s gap). The smaller snapshot loaded more slowly, so snapshot size does not explain the load time; the cause was not identified. The reconnect also passed through a TLS tunnel. Moving a session through network storage therefore preserved it exactly but is too slow for a seamless reconnect; direct transfer between machines is left to future work (paper, Section VI-C).
 
 In the cross-machine experiment the same-process `restore-disk` control also saved to and read from the Volume, which likely explains why its reconnect times (304 and 584 ms) are higher than those of the new-process experiment, which used container-local disk; the paper does not report these control times. No run re-greeted in either experiment.
 
@@ -243,7 +243,7 @@ The summary pinned by the hybrid contains all five facts at every boundary, beca
 
 ### Reconnect latency
 
-The following values are pooled over the main experiment and seeds 1 to 5 of the age sweep, recomputed from `runs.jsonl`, and match Figure 1 of the paper:
+The following values are pooled over the main experiment and seeds 1 to 5 of the age sweep, recomputed from `runs.jsonl`, and match Figure 2 of the paper:
 
 | Mode | Runs | Reconnect p50 (ms) | Max (ms) | Restore p50 (ms) |
 |---|---|---|---|---|
@@ -255,6 +255,16 @@ The following values are pooled over the main experiment and seeds 1 to 5 of the
 | text replay | 35 | 676.9 | 825.2 | - |
 
 The paper rounds these medians to 31, 59, 61, 168, 326 and 677 ms. Restores in a new process, on another machine and through the hybrid are reported above.
+
+This pooled subset leaves out seeds 6 to 10 of the age sweep, the recap ablation and the other experiments. Over all runs:
+
+| Mode | Runs | Reconnect p50 (ms) | Range or max (ms) |
+|---|---|---|---|
+| restore, GPU | 70 | 31.2 | max 503 (`recap_ablation` `restore-gpu-200-s5`, whose restore took 484 ms); 69 of 70 under 75 |
+| restore, disk, same process (main, newproc, remote) | 22 | 331 | 139 to 605 |
+| text replay | 79 | 707 | |
+
+The 168 ms disk bar of Figure 2 therefore rests on two runs; the 22 same-process disk reconnects have a median of 331 ms.
 
 The reconnect time of text replay increases with the boundary. Over the ten age-sweep seeds its median rises from 609 ms at 65.75 s to 774 ms at 238.5 s, because the replay prompt lists every question asked so far and its prefill therefore lengthens. In the recap ablation it reached 1472 and 1282 ms at 145.9 and 206.4 s; the records do not include the length of the replay prompt, so the cause is not established there. Fresh sessions remain between about 322 and 329 ms.
 
@@ -296,7 +306,7 @@ Apostrophe errors such as "I' speaking" occur in the model's text stream as reco
 
 ### Recall after restore
 
-With ten seeds per boundary, restore and text replay did not differ significantly in recall up to 206.5 s after Holm correction (Holm-corrected p ≥ 0.10). At 114.7 s restore recalled less than both text replay and the control (uncorrected p = 0.025 and 0.024); neither difference survives correction, and it cannot be distinguished from noise. At 238.5 s, recall after restore fell to 0.08, close to the uninterrupted session (0.10), while text replay retained 0.56 (p = 0.001, Holm-corrected p = 0.007). The main experiment shows the same direction at 206.5 s (restore 0.24, text replay 0.48, none 0.12; p = 0.31, not significant).
+With ten seeds per boundary, restore and text replay did not differ significantly in recall up to 206.5 s after Holm correction (Holm-corrected p > 0.05; the smallest is 0.099 at 114.7 s). At 114.7 s restore recalled less than both text replay and the control (uncorrected p = 0.025 and 0.024); neither difference survives correction, and it cannot be distinguished from noise. At 238.5 s, recall after restore fell to 0.08, close to the uninterrupted session (0.10), while text replay retained 0.56 (p = 0.001, Holm-corrected p = 0.007). The main experiment shows the same direction at 206.5 s (restore 0.24, text replay 0.48, none 0.12; p = 0.31, not significant).
 
 | Run (age sweep, 238.5 s) | Model output |
 |---|---|
@@ -339,15 +349,15 @@ Source: [`../results-summary/recap_ablation/summary.md`](../results-summary/reca
 | text replay | 0.44 ± 0.30 | 0.76 ± 0.17 | 0.11 | 0.52 ± 0.23 | 0.76 ± 0.22 | 0.20 |
 | restore (GPU) | 0.64 ± 0.09 | **0.32 ± 0.11** | 0.008 | 0.44 ± 0.17 | **0.08 ± 0.11** | 0.024 |
 
-Without the recap, recall at 206.4 s fell from 0.44 to 0.08 after restore and from 0.56 to 0.12 in the uninterrupted control, the level that the original script reaches only at 238.5 s. Text replay, which does not depend on the model's memory, did not fall. The recap therefore accounts for the recall that restore retains at about 206 s, which confirms the explanation above: what a restored session remembers is set by what the conversation most recently restated, not by when the facts were first stated (paper, Section VI-A). At 145.9 s, where the facts themselves are still in the window, recall after restore also fell (0.64 to 0.32) but the control's did not change significantly (0.36 to 0.28); the recap thus appears to support recall even before the facts are evicted, but this part of the result is mixed. Without the recap no restored or uninterrupted session re-greeted (0 of 10 each), and every text-replay session did (10 of 10).
+Without the recap, recall at 206.4 s fell from 0.44 to 0.08 after restore and from 0.56 to 0.12 in the uninterrupted control, the level that the original script reaches only at 238.5 s. Text replay, which does not depend on the model's memory, did not fall. These drops at 206.4 s are consistent with the explanation above, that the recap sustains the recall restore retains at about 206 s (paper, Section VI-A). The config predicted before the run that recall at 145.9 s, where the facts themselves are still in the window, would not change. Recall after restore nevertheless fell there too (0.64 to 0.32, p = 0.008), while the control's did not change significantly (0.36 to 0.28). Each cell has five seeds and the p-values are uncorrected; after Holm correction over the six ablation comparisons only the 145.9 s drop stays below 0.05 (adjusted 0.048), while the 206.4 s drops do not (0.095 for restore, 0.079 for the control). The recap therefore matters for recall, but the ablation does not isolate eviction as the cause. Without the recap no restored or uninterrupted session re-greeted (0 of 10 each), and every text-replay session did (10 of 10).
 
 ### Combining restore and text replay
 
 The two methods fail under complementary conditions: restore keeps the dialogue state but not facts that have left the window, and text replay keeps the facts but resets the dialogue. The hybrid combines them, as a combination of state restore with summary-based memory ([Wang et al., 2023](10-references.md#recsum); [MemGPT (Packer et al., 2023)](10-references.md#memgpt)) rather than a replacement of one by the other. It recovered the recall of text replay after the wrap (0.74 and 0.58 at 206.5 and 238.5 s) without any re-greeting, at the cost of a prefill of about 0.5 s and the loss of the oldest 3 s of context (Section 5; paper, Section VI-B). Because it reduces to plain restore before the ring wraps, a system can restore plainly while the ring has not wrapped and apply the hybrid only once facts may have been evicted.
 
-## 7. Question-wording sensitivity
+## 7. Sensitivity to the recall protocol
 
-The main experiment and the age sweep ask different questions at the same boundaries. Up to the boundary, the `none` sessions of the main experiment and of seeds 1 to 5 of the age sweep are the same conversation (same audio, same seeds); only the question differs (paper, Section V-H).
+The main experiment and the age sweep use different recall protocols at the same boundaries: a different question, a different scoring window, and separate runs (the main experiment on 40 GB cards, the age sweep on 80 GB cards; same audio and seeds up to the boundary, but same-seed runs are not always identical across experiments). See paper, Section V-H.
 
 | Boundary | Question | `none` recall |
 |---|---|---|
@@ -356,7 +366,7 @@ The main experiment and the age sweep ask different questions at the same bounda
 | 206.5 s | main, turn 14: "Sorry, I lost my train of thought. Could you remind me what you already know about my background?" | 0.12 ± 0.18 |
 | 206.5 s | age sweep probe (as above) | 0.56 ± 0.09 |
 
-The same state yields very different recall depending on the wording of the question, and the ordering of the two questions reverses between the boundaries. The scoring windows also differ slightly (17.2 or 18.55 s against 18.1 s). Recall levels are therefore specific to the question, and modes are compared only under the same question within one experiment.
+Recall differs strongly between the two protocols, and the ordering reverses between the boundaries. Because the question, the scoring window (17.2 or 18.55 s against 18.1 s) and the runs all differ, the difference cannot be attributed to wording alone; at 65.75 s the two questions are nearly identical. Recall levels are therefore specific to the protocol, and modes are compared only within one protocol and one experiment.
 
 ## 8. float8 snapshots
 
@@ -416,7 +426,8 @@ The following limitations are taken from Section VII of the paper and from the p
 - Disconnects after about 154 s occur after the 2048-frame ring has wrapped, which affects every mode; modes are therefore compared against the control at the same boundary.
 - The cross-machine experiment moved snapshots through network storage rather than directly between machines, and its reconnects passed through a TLS tunnel, so its latency is an upper bound.
 - The recap ablation changes one turn of the script. The cap sweep could not test longer prompts, because the replay prompt of this script never reached the smallest cap.
-- The hybrid experiment ran on 40 GB cards, and its restore and text-replay controls (the age sweep) on 80 GB cards. Recall depends on the model's sampled output rather than on timing, but the two groups did not run on identical hardware.
+- The hybrid experiment ran on 40 GB cards, and its restore and text-replay controls (the age sweep) on 80 GB cards, in a separate experiment. Same-seed runs differ between experiments: at 65.75 s, where the hybrid reduces to restore, it scored differently from the age sweep's restore runs in 6 of 10 seeds (0.40 against 0.48, p = 0.49). Comparisons between separate experiments therefore include run-to-run variation.
+- Continuity is measured only by re-greeting. The run records also hold a repeated-question count (`scores.repeat_count`), which the paper does not report and which shows no advantage for restore in the full-script runs.
 - Restore does not replay the control. The RNG state is restored as well, but the audio frames the model receives immediately after the boundary are likely not bit-identical to those of the uninterrupted stream, because new Opus streams are opened on reconnect (no samples were dropped), so sampled output after a reconnect can differ from that of an uninterrupted session.
 - A same-process disk restore immediately after a save may be served from the operating system's page cache and can therefore appear faster than a cold read. The new-process and cross-machine runs are cold loads.
 - The server handles one session at a time, as PersonaPlex does, without batching.
@@ -427,7 +438,7 @@ Every experiment prepared in [`../experiments/`](../experiments/) was run. The p
 
 | Not run | What it would measure |
 |---|---|
-| Direct transfer of snapshots between machines | Moving a session without network storage, as disaggregated and fault-tolerant text serving systems move KV caches ([Mooncake (Qin et al., 2024)](10-references.md#mooncake); [DéjàVu (Strati et al., 2024)](10-references.md#dejavu)); the network-storage path took 6.4 to 10.4 s |
+| Direct transfer of snapshots between machines | Moving a session without network storage, as disaggregated and fault-tolerant text serving systems move KV caches ([Mooncake (Qin et al., 2024)](10-references.md#mooncake); [DéjàVu (Strati et al., 2024)](10-references.md#dejavu)); the network-storage path interrupted the session for a median of 17.4 and 19.3 s from disconnect to handshake |
 | Other models and scenarios | Whether the results hold beyond PersonaPlex and one scripted interview |
 | Interactive users | Conversations in which the user reacts to the model |
 | Summaries written by a model | Text replay and the hybrid with a summary produced from the conversation rather than taken from the script |
@@ -437,7 +448,7 @@ Every experiment prepared in [`../experiments/`](../experiments/) was run. The p
 | Topic | What differs | Which to trust |
 |---|---|---|
 | Package name in records | `env.json` key `"plexrestore": "0.1.0"` and `config.yaml` script path `/root/plexrestore/...` in `main` and `age_sweep` | Old project name at run time. The later experiments and the current code write `"duplexresume"` and `/root/duplexresume`. |
-| Rounding | Paper Table IX rounds `summary.md` (e.g. 324.5 → 325 ms, 629.9 → 630 MiB); the paper writes 145.9 s for the recap ablation's 145.875 s boundary | Same data. |
+| Rounding | Paper Table IX rounds `summary.md` (e.g. 324.47 → 324 ms, 629.9 → 630 MiB); the paper writes 145.9 s for the recap ablation's 145.875 s boundary | Same data. |
 | Facts end time | Script comment "about the first 40 s"; paper "first 44 s" | Rendered timing: 44.1 s. |
 | GPU of the cap sweep | The paper lists the cap sweep among the 40 GB experiments, but `results-summary/cap_sweep-768/env.json` records `NVIDIA A100-SXM4-80GB` (the 512 and 1024 calls record 40 GB) | `env.json` for the 768 call. The outputs were identical across the three caps, so the result is unaffected. |
 | Config comments | `age_sweep_late.yaml` and `age_sweep.yaml` quote the five-seed result (0.52 against 0.08) that motivated them | The results in `results-summary/` and the ten-seed values on this page. |

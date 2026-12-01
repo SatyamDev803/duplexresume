@@ -427,8 +427,10 @@ Both cases were measured. In the new-process experiment the server was replaced 
 the two boundaries, against 235 and 404 ms in the same process. In the cross-machine experiment a
 standby server on a second GPU machine restored the snapshot from the Modal Volume. In both, the
 model's text after the reconnect was identical token for token to that of a same-process disk
-restore of the same seed, but the cross-machine reconnect took a median of 10.4 and 6.4 s, because
-the snapshot had to be committed to network storage and read back (paper, Section V-B). This is a
+restore of the same seed, but moving the session through network storage interrupted it for a
+median of 17.4 and 19.3 s from disconnect to handshake (the relocation ran inside the 5 s gap): committing the snapshot and making it visible on
+the second machine took 7.2 and 12.0 s, and the reconnect, which includes loading the snapshot,
+10.4 and 6.4 s (paper, Section V-B). This is a
 migration of a session between machines, comparable to the migration of running requests between
 instances in [Llumnix (Sun et al., 2024)](10-references.md#llumnix); direct transfer of snapshots
 between machines, as in [Mooncake (Qin et al., 2024)](10-references.md#mooncake) and

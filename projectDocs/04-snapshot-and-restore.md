@@ -372,9 +372,11 @@ experiments measured it (paper, Section V-B; [06-results.md](06-results.md)).
 - **Other machine** (`restore-disk-remote`). A standby server on a second GPU machine, started with
   `--no-save`, read the snapshot from the Modal Volume, which both containers mount. Making the
   snapshot visible there (a Volume commit on the first machine and a reload on the second) took a
-  median of 7.2 and 12.0 s before the reconnect, and the cold load itself 9.0 and 5.0 s, so the
-  reconnect took 10.4 and 6.4 s. These times include network storage and a TLS tunnel and are an
-  upper bound for moving a snapshot between machines.
+  median of 7.2 and 12.0 s before the reconnect, and the reconnect, which includes the cold load
+  (9.0 and 5.0 s), took 10.4 and 6.4 s. The interruption from disconnect to handshake (the relocation ran inside the 5 s gap) was a median of
+  17.4 and 19.3 s (range 9.0 to 27.8 s). The smaller snapshot loaded more slowly, so snapshot size
+  does not explain the load time; the cause was not identified. These times include network
+  storage and a TLS tunnel and are an upper bound for moving a snapshot between machines.
 
 In all ten seed pairs of each experiment, the model's text after the reconnect was identical token
 for token to that of a same-process disk restore of the same seed (2232 and 2264 tokens in total),
@@ -532,8 +534,10 @@ graphs and 318.0/373.0 ms without.
 | GPU restore, median | 15.7 ms | Section V-C |
 | Reconnect (client reconnect to handshake), median | restore GPU 31, CPU 59, CPU fp8 61, disk 168; fresh 326; text replay 677 ms | Fig. 2 |
 | Reconnect maxima | 47, 68, 64, 197, 486 and 825 ms (same order) | Fig. 2 caption |
+| GPU restore over all 70 runs, reconnect | median 31 ms, maximum 503 ms (one run whose restore took 484 ms), 69 of 70 under 75 ms | Fig. 2 caption |
 | Disk restore, same process / new process, median reconnect | 235 / 257 ms at 65.75 s, 404 / 426 ms at 206.5 s | Section V-B |
 | Disk restore on another machine, median reconnect | 10.4 s at 65.75 s, 6.4 s at 206.5 s | Section V-B |
+| Disk restore on another machine, median interruption from disconnect to handshake | 17.4 s at 65.75 s, 19.3 s at 206.5 s (range 9.0 to 27.8 s) | Section V-B |
 | Hybrid, median reconnect | 36 ms at 65.75 s (not applied), 538 ms at 206.5 s, 518 ms at 238.5 s | Section V-G |
 
 The single scripted smoke session (`../results-summary/smoke/pace_check.txt`) reports, for
@@ -541,8 +545,9 @@ The single scripted smoke session (`../results-summary/smoke/pace_check.txt`) re
 
 ### Interpretation
 
-The three exact tiers reproduced all 20 steps, including after the ring had wrapped and with CUDA
-graphs enabled. The GPU tier was the fastest for both save and restore. Saving to pinned host
+The three exact tiers reproduced all 20 steps with CUDA graphs enabled; the pinned-CPU tier was
+also tested after the ring had wrapped and was exact there too (GPU and disk were not tested after
+the wrap). The GPU tier was the fastest for both save and restore. Saving to pinned host
 memory took 442 ms at 50 frames, whereas restoring from it took 31 ms. The code does not explain
 this asymmetry. One visible difference is that capture allocates new pinned host buffers on every
 save (`_to_host`), while restore only copies into existing GPU tensors, and the fp8 cpu save, which

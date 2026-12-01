@@ -333,7 +333,7 @@ The scoring window depends on whether the config sets `probe`:
 | main, new process, cross-machine, cap sweep (`probe: false`) | `[boundary, start of the turn after the boundary turn)` (`_window_end`) | 65.75 → 82.975 s (17.2 s: turn 5 and its reply window); 206.5 → 225.05 s (18.55 s: turn 14 and its reply window) |
 | age sweep, hybrid, recap ablation (`probe: true`) | `[boundary, boundary + probe_end_s + probe_reply_window_s)` | boundary → boundary + 6.1 + 12 = 18.1 s: the probe clip and its reply window, after which the run ends |
 
-Because the two kinds of run ask different questions in different windows, their recall values are not comparable with each other. Section V-H of the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf)) and [06-results.md](06-results.md#7-question-wording-sensitivity) show how strongly the wording of the question alone affects recall.
+Because the two kinds of run ask different questions in different windows, their recall values are not comparable with each other. Section V-H of the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf)) and [06-results.md](06-results.md#7-sensitivity-to-the-recall-protocol) show how strongly recall differs between the two protocols; because the question, the window and the runs all differ, the difference cannot be attributed to wording alone.
 
 The heuristic has the following known failure cases, illustrated by the run records:
 

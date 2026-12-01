@@ -287,9 +287,12 @@ reproduces the state of the uninterrupted session, a restored session can recall
 session still holds. In the original script the model restates the facts itself at about 71 to
 83 s, which keeps them attendable until about 225 to 237 s, and recall after restore falls only at
 the 238.5 s boundary. A recap ablation, in which the candidate no longer asks for that recap,
-tested this explanation: recall after restore at 206.4 s then fell from 0.44 to 0.08 (paper,
-Section V-F). What a restored session remembers is thus set by what the conversation most
-recently restated. The results are summarized in [06-results.md](06-results.md).
+tested this explanation: recall after restore at 206.4 s then fell from 0.44 to 0.08 (five
+seeds, uncorrected p = 0.024; paper, Section V-F), which is consistent with it. Against the
+prediction made before the run, recall after restore also fell at 145.9 s (0.64 to 0.32), where
+the facts are still in the window, so the ablation does not isolate eviction as the cause. What a
+restored session remembers seems to depend on what the conversation most recently restated, not
+only on when the facts were first stated. The results are summarized in [06-results.md](06-results.md).
 
 ### Replacing the pinned prompt of a restored cache
 
