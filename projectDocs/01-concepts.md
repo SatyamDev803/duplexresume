@@ -232,7 +232,8 @@ frames:
 
 This repository computes the prompt length as `round(12.5 × voice seconds) + text tokens + 11`
 frames (`prompt_frames` in `prompt.py`, "PersonaPlex README formula"). In the experiments the
-prompt occupied about 120 frames, inferred from the server's frame counter (paper, Section II-A).
+prompt occupied 121 frames, as reported by the cache itself (`pinned_frames_before` in the hybrid
+run records; paper, Section II-A).
 
 In a plain ring, the system prompt would be overwritten after 2048 frames and the model would
 lose its role. PersonaPlex prevents this with a pinned ring, `PinnedRingKVCache`, which this
@@ -245,7 +246,8 @@ form a sliding window in the sense of
 - After the prompt has been written, `pin(n)` marks the first *n* slots as pinned and keeps a copy
   of their keys (`pinned_keys`).
 - Slots `[0, n)` are never overwritten. Slots `[n, 2048)` form a smaller ring of `2048 - n` slots
-  that slides.
+  that slides: the entry for absolute position *p* ≥ *n* is stored in slot
+  *n* + (*p* − *n*) mod (2048 − *n*) (paper, Section III-C, equation (3)).
 - Once the ring has wrapped, the pinned keys are re-encoded at every step with a RoPE rotation so
   that the prompt always sits immediately before the oldest remaining frame. Every pinned key thus
   stays within 2047 positions of the newest query, inside the range seen in training (docstring of
@@ -256,8 +258,8 @@ form a sliding window in the sense of
   the cap fails with an error that the server reports as `prompt_too_long`
   ([03-protocol.md](03-protocol.md#6-error-cases)).
 
-The sliding window is therefore `2048 - n` frames. With about 120 pinned frames it spans
-approximately the most recent 154 s of conversation (paper, Section II-A).
+The sliding window is therefore `2048 - n` frames. With 121 pinned frames it spans
+(2048 − 121) / 12.5 ≈ 154 s, the most recent 154 s of conversation (paper, Section II-A).
 
 ### The wrap
 
@@ -268,11 +270,12 @@ those slots ([04-snapshot-and-restore.md](04-snapshot-and-restore.md#3-saving-on
 After the wrap, the oldest conversation frames are gone, both from the model and from any snapshot
 taken later, and every slot contains data, so a snapshot has its full size.
 
-The timeline below applies to the experiment's interview with about 120 pinned frames:
+The timeline below applies to the experiment's interview with 121 pinned frames, so the ring
+first wraps about 154 s into the conversation:
 
 ```
 conversation time (s)   0 ........ 44 .............. 154 ......... ~198 ......... 239
-frames in ring          120 ...... ~670 ............ 2048 (wrap) ...............
+frames in ring          121 ...... ~670 ............ 2048 (wrap) ...............
 what is in memory       prompt + everything said     prompt + last ~154 s only
                                                       the candidate's facts (said by 44 s)
                                                       have left by about 198 s
@@ -281,9 +284,24 @@ what is in memory       prompt + everything said     prompt + last ~154 s only
 The estimate of about 198 s follows from equation (1) of the paper,
 t_evict(τ) = τ + (W − P)/f, and is discussed in Section VI-A and shown in Fig. 2. Because restore
 reproduces the state of the uninterrupted session, a restored session can recall only what that
-session still holds. The paper's results are consistent with restore losing its advantage once
-the facts, and the model's own recap of them, have left the window; they are summarized in
-[06-results.md](06-results.md).
+session still holds. In the original script the model restates the facts itself at about 71 to
+83 s, which keeps them attendable until about 225 to 237 s, and recall after restore falls only at
+the 238.5 s boundary. A recap ablation, in which the candidate no longer asks for that recap,
+tested this explanation: recall after restore at 206.4 s then fell from 0.44 to 0.08 (paper,
+Section V-F). What a restored session remembers is thus set by what the conversation most
+recently restated. The results are summarized in [06-results.md](06-results.md).
+
+### Replacing the pinned prompt of a restored cache
+
+The hybrid mode uses the pinned prefix to carry facts that have left the window. On reconnect it
+prefills a new system prompt (the role followed by a summary of the facts stated so far), copies
+each layer's new pinned prefix, restores the snapshot and splices the new prefix into the
+restored cache in place. A longer prefix of *n'* > *n* frames drops the oldest *n'* − *n* ring
+entries and moves every remaining entry to the slot that the new pinned length expects. In the
+experiments the prefix grew from 121 to 158 frames, so 37 frames (3.0 s) of the oldest context
+were discarded. Before the ring has wrapped nothing has been evicted, and the hybrid reduces to a
+plain restore (paper, Section III-C). The mechanism is described in
+[04-snapshot-and-restore.md](04-snapshot-and-restore.md#hybrid-restore-splicing-a-new-pinned-prefix).
 
 ## 8. CUDA graphs and why restore must be in place
 
@@ -330,9 +348,10 @@ system prompt. This is a form of summary-based dialogue memory, as in recursive 
 ([Wang et al., 2023](10-references.md#recsum)) and
 [MemGPT (Packer et al., 2023)](10-references.md#memgpt). It is inexpensive and survives any
 failure, including a move to a different machine, but it resets the model's dialogue state. In
-this project's runs every fresh and every text-replay session greeted the user again (56 of 56),
-although the replay prompt contains the instruction "Continue the interview; do not greet again."
-(paper, Section V-C; prompt text from `build_resume_prompt` in `prompt.py`).
+this project's runs every fresh session (21 of 21) and 76 of 79 text-replay sessions greeted the
+user again, although the replay prompt contains the instruction "Continue the interview; do not
+greet again." No restored session did (0 of 154) (paper, Section V-D; prompt text from
+`build_resume_prompt` in `prompt.py`).
 
 duplexresume implements the alternative: it saves the exact streaming state when the connection
 drops and writes it back when the same session reconnects. Text-serving systems already retain,
@@ -346,8 +365,15 @@ instances ([Llumnix (Sun et al., 2024)](10-references.md#llumnix);
 ([DéjàVu (Strati et al., 2024)](10-references.md#dejavu)). In those systems the cache is an
 optimization; here it is the only record of the dialogue.
 
-In this repository, text replay is the `text` mode and restore is the set of `restore-*` modes
-([05-experiments.md](05-experiments.md)). The server's implementation is described in
+The two recoveries fail under complementary conditions. Restore keeps the dialogue state but
+cannot recover facts that have left the attention window; text replay keeps the facts but resets
+the dialogue. The hybrid combines them: it restores the exact state and splices a fact summary
+into the pinned prompt (Section 7). In the experiments it recalled as much as text replay after
+the window had wrapped, without any re-greeting, at a reconnect cost of about 0.5 s (paper,
+Sections V-G and VI-B).
+
+In this repository, text replay is the `text` mode, restore is the set of `restore-*` modes, and
+the hybrid is the `hybrid-gpu` mode ([05-experiments.md](05-experiments.md)). The server's implementation is described in
 [02-architecture.md](02-architecture.md), the wire protocol in [03-protocol.md](03-protocol.md),
 and the snapshot in [04-snapshot-and-restore.md](04-snapshot-and-restore.md).
 
@@ -368,9 +394,9 @@ and the snapshot in [04-snapshot-and-restore.md](04-snapshot-and-restore.md).
 | **KV cache** | Stored keys and values of past frames, per layer. For this model it is the only memory of the conversation. |
 | **Ring KV cache** | A fixed-capacity KV cache written at slot `frame mod capacity`. Unwritten slots are masked. |
 | **Capacity / context** | 2048 frames = 163.84 s for the main transformer; 250 steps for Mimi's transformers. |
-| **System prompt** | Voice prompt, silence, text role and silence, fed as frames before the conversation. About 120 frames in the experiments. |
+| **System prompt** | Voice prompt, silence, text role and silence, fed as frames before the conversation. 121 frames in the experiments. |
 | **Pinned prompt** | The system prompt's slots, retained for the whole session by `PinnedRingKVCache`; capped by `--max-pinned-frames` (default 512). |
-| **Sliding window** | The non-pinned part of the ring, `2048 - n` frames (about 154 s with about 120 pinned frames). |
+| **Sliding window** | The non-pinned part of the ring, `2048 - n` frames (about 154 s with 121 pinned frames). |
 | **Wrap** | The point at which the ring is full and new frames begin to overwrite the oldest. After it, the oldest conversation is gone. |
 | **`end_offset`** | A ring cache's count of frames written; slots `[0, end_offset)` are valid before the wrap. |
 | **Streaming state** | Everything a `StreamingModule` keeps between steps: KV caches, offsets, convolution leftovers, token buffers. |
@@ -380,3 +406,4 @@ and the snapshot in [04-snapshot-and-restore.md](04-snapshot-and-restore.md).
 | **Fresh session** | A new session started with the original system prompt and no information from the earlier one. The `fresh` mode. |
 | **Text replay** | A new session whose prompt adds a summary of the earlier conversation. The `text` mode. |
 | **Restore** | Saving the streaming state on disconnect and writing it back on reconnect. The `restore-*` modes. |
+| **Hybrid** | Restore followed by splicing a new pinned prefix, built from the role and a summary of all facts stated so far, into the restored cache. Applies only after the ring has wrapped. The `hybrid-gpu` mode. |

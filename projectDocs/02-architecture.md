@@ -3,10 +3,12 @@
 duplexresume is a small Python package built around a WebSocket server that runs PersonaPlex in
 the same way as NVIDIA's own server, except that it saves the model's streaming state when a
 client disconnects and writes it back when the same session reconnects. The server is supported by
-a snapshot module (capture and restore in three storage tiers), an in-memory session store with
-time and count limits, a model loader, a CLI, a scripted client that plays a recorded interview
-and closes the connection at a chosen point, an experiment runner, and a Modal app that runs
-server and client together in one GPU container. This page describes how these components fit
+a snapshot module (capture and restore in three storage tiers), a hybrid module that splices a new
+pinned prompt into a restored cache, an in-memory session store with time and count limits, a
+model loader, a CLI, a scripted client that plays a recorded interview and closes the connection
+at a chosen point, an experiment runner, and a Modal app that runs server and client together in
+one GPU container, with a standby server in a second container for the cross-machine experiment.
+This page describes how these components fit
 together, how a disconnect and reconnect pass through them, how the process and its threads are
 organized, and where a session's state is held while the client is away.
 
@@ -31,16 +33,18 @@ Background terms (frame, KV cache, pinned prompt, CUDA graph) are defined in
 
 | Component | File | Role |
 |---|---|---|
-| Session server | [`../src/duplexresume/server.py`](../src/duplexresume/server.py) | aiohttp WebSocket endpoint `/api/chat`. PersonaPlex's chat loop plus session IDs, a JSON event channel, save on disconnect and restore on reconnect. |
+| Session server | [`../src/duplexresume/server.py`](../src/duplexresume/server.py) | aiohttp WebSocket endpoint `/api/chat`. PersonaPlex's chat loop plus session IDs, a JSON event channel, save on disconnect, and restore or hybrid restore on reconnect. With `save_sessions=False` it is a standby that only restores. |
 | Snapshot | [`../src/duplexresume/snapshot.py`](../src/duplexresume/snapshot.py) | `capture()` and `restore()` of the streaming state of all model modules, in tiers `gpu`, `cpu`, `disk`, optionally with fp8 KV caches. `load_snapshot()` rebuilds a disk snapshot in a new process. |
+| Hybrid splice | [`../src/duplexresume/hybrid.py`](../src/duplexresume/hybrid.py) | Finds every `PinnedRingKVCache`, copies a pinned prefix out of it, and splices a new prefix into a restored, wrapped cache in place (`copy_prefix`, `splice_prefix`, `splice_all`). |
 | Session store | [`../src/duplexresume/session_store.py`](../src/duplexresume/session_store.py) | In-memory map from session ID to saved entry. Time limit (TTL) and count limit; deletes disk files when an entry is removed. |
 | Model bundle | [`../src/duplexresume/bundle.py`](../src/duplexresume/bundle.py) | Dataclass holding the two Mimi codecs, `LMGen` and the tokenizer. `modules()` names the three modules whose state constitutes a session. |
 | Model loader | [`../src/duplexresume/models.py`](../src/duplexresume/models.py) | Downloads weights from `nvidia/personaplex-7b-v1`, builds the bundle with the system prompt prefilled and pinned, and warms up (which captures the CUDA graphs). Fetches NVIDIA's voice prompts. |
-| Prompt helpers | [`../src/duplexresume/prompt.py`](../src/duplexresume/prompt.py) | `<system>` tag wrapping, the prompt-frame budget, the resume prompt for `text` mode, and the session fingerprint. |
+| Prompt helpers | [`../src/duplexresume/prompt.py`](../src/duplexresume/prompt.py) | `<system>` tag wrapping, the prompt-frame budget, the resume prompts for the `text` and `hybrid-gpu` modes, and the session fingerprints. |
 | CLI | [`../src/duplexresume/cli.py`](../src/duplexresume/cli.py) | `duplexresume-server`: loads the bundle, builds the store and server, runs aiohttp. |
-| Scripted client | [`../src/duplexresume/client.py`](../src/duplexresume/client.py) | Plays the rendered interview in real time, disconnects at a turn boundary, waits, reconnects in one of 8 modes, and records timings and transcripts. |
+| Scripted client | [`../src/duplexresume/client.py`](../src/duplexresume/client.py) | Plays the rendered interview in real time, disconnects at a turn boundary, waits, reconnects in one of 10 modes, and records timings and transcripts. |
 | Experiment runner | [`../src/duplexresume/experiment.py`](../src/duplexresume/experiment.py) | `duplexresume-exp`: expands a YAML config into runs, calls the client for each, scores, appends to `runs.jsonl`, resumes after preemption. See [05-experiments.md](05-experiments.md). |
-| Modal app | [`../modal_app.py`](../modal_app.py) | Functions `smoke`, `experiment`, `cap_sweep`, `talk` and the local entrypoint `sweep`. Starts the server as a subprocess on `localhost:8998` and runs the client in the same container. |
+| Standby loop | [`../src/duplexresume/standby.py`](../src/duplexresume/standby.py) | The second machine's side of the cross-machine control channel: answers reload requests and stops when asked or when the experiment container's heartbeat stops. Free of Modal, so it is tested with a dict and a fake clock. |
+| Modal app | [`../modal_app.py`](../modal_app.py) | Functions `smoke`, `experiment`, `cap_sweep`, `standby`, `talk` and the local entrypoint `sweep`. Starts the server as a subprocess on `localhost:8998` and runs the client in the same container; for `restore-disk-remote` it also spawns a standby server in a second GPU container. |
 | Smoke test | [`../scripts/smoke.py`](../scripts/smoke.py) | Direct capture and restore exactness check on the real model, without the server. See [04-snapshot-and-restore.md](04-snapshot-and-restore.md#9-the-exactness-check-scriptssmokepy). |
 
 PersonaPlex itself (`moshi` at commit `16419a2`) is a dependency. The server reimplements
@@ -65,6 +69,7 @@ flowchart LR
             Server["server.py<br/>SessionServer"]
             Store["session_store.py<br/>SessionStore"]
             Snap["snapshot.py<br/>capture / restore / load_snapshot"]
+            Hyb["hybrid.py<br/>copy_prefix / splice_all"]
             Bundle["bundle.py<br/>ModelBundle"]
             Loader["models.py<br/>load_bundle, warmup"]
             Prompt["prompt.py<br/>fingerprint, system tags"]
@@ -74,11 +79,13 @@ flowchart LR
             CLI --> Server
             Server --> Store
             Server --> Snap
+            Server --> Hyb
             Server --> Prompt
             Server --> Bundle
             Store --> Snap
             Bundle --> PP
             Snap --> PP
+            Hyb --> PP
         end
 
         Client -- "WebSocket ws://localhost:8998/api/chat" --> Server
@@ -92,19 +99,25 @@ flowchart LR
 The server and the client run in one container and communicate over `localhost` (`modal_app.py`,
 module docstring and `_start_server`). The server is a child process started with
 `python -m duplexresume.cli`. Disk-tier snapshots are written to `/tmp/snapshots`,
-"container-local disk, not the network Volume" (`_start_server`), whereas results and the Hugging
-Face cache (`HF_HOME=/data/hf`) are written to the Modal Volume. The GPU label in the diagram is
-the `GPU` constant in `modal_app.py`. The age sweep requested this type, and Modal assigned it
-80 GB A100 cards, which have the same number of streaming multiprocessors and clock rates but higher memory bandwidth (paper, Section IV-E; `results-summary/age_sweep/env.json`). The `talk` function is not shown; it runs
-NVIDIA's own `moshi.server` for a live browser conversation and does not use duplexresume.
+"container-local disk, not the network Volume" (`LOCAL_SNAPSHOTS`), whereas results and the Hugging
+Face cache (`HF_HOME=/data/hf`) are written to the Modal Volume. The one exception is an
+experiment that contains `restore-disk-remote`: there every disk snapshot, including those of the
+same-machine `restore-disk` control, is written to the Volume under `/data/xfer-snapshots/<name>`,
+so that the standby server in a second container can read it (`XFER_DIR` and `_run_matrix`). The
+GPU label in the diagram is the `GPU` constant in `modal_app.py`. The age sweep and the recap
+ablation ran on 80 GB A100 cards, which have the same number of streaming multiprocessors and clock
+rates but higher memory bandwidth (paper, Section IV-E; `env.json` of each results folder). The
+`standby` and `talk` functions are not shown. `standby` is the second container of the
+cross-machine experiment (Section 3, "Experiment runner and Modal app"), and `talk` runs NVIDIA's
+own `moshi.server` for a live browser conversation and does not use duplexresume.
 
 ## 3. Each component in more detail
 
 ### Session server (`server.py`)
 
 `SessionServer` holds the bundle, the store, the snapshot directory, the pinned-frame cap, the
-metrics log path, the voice prompt directory, one `asyncio.Lock` and a set of running session
-tasks. Its only route is `GET /api/chat`.
+metrics log path, the voice prompt directory, the `save_sessions` flag, one `asyncio.Lock` and a
+set of running session tasks. Its only route is `GET /api/chat`.
 
 Each WebSocket connection is handled as follows.
 
@@ -117,12 +130,17 @@ Each WebSocket connection is handled as follows.
    until it ends.
 3. `_serve_locked` acquires the lock (one session at a time) and records how long it waited
    (`lock_wait_ms`).
-4. `_serve` either restores (`resume=restore`) or starts a fresh session. A fresh start seeds the
-   RNG if requested, loads the voice and text prompt, resets all modules, prefills the system
-   prompt with `lm_gen.step_system_prompts_async`, and then resets `mimi`.
+4. `_serve` restores (`resume=restore`), restores and splices (`resume=hybrid`), or starts a
+   fresh session. A fresh start seeds the RNG if requested, loads the voice and text prompt
+   (`_system_prompt`), resets all modules, prefills the system prompt with
+   `lm_gen.step_system_prompts_async`, and then resets `mimi`. A hybrid reconnect first restores
+   the snapshot; if the ring has wrapped, `_hybrid` then runs the request's system prompt the
+   fresh way, copies each layer's new pinned prefix, restores the snapshot again and splices the
+   prefix in (Section 4 and [04-snapshot-and-restore.md](04-snapshot-and-restore.md#hybrid-restore-splicing-a-new-pinned-prefix)).
 5. It sends the handshake byte `0x00`, followed by the `restored` event in the case of a restore.
 6. `_stream` runs PersonaPlex's three loops (receive, model, send) until any of them ends.
-7. If the request carried a `session_id`, `_save` captures the state in a worker thread
+7. If the request carried a `session_id` and the server saves sessions (`save_sessions`, true
+   unless the CLI was given `--no-save`), `_save` captures the state in a worker thread
    (`asyncio.to_thread`), still under the lock, and stores it.
 8. It appends a `session_end` metrics line.
 
@@ -160,9 +178,13 @@ has taken since its last reset, system prompt included.
 - `fingerprint(voice_prompt, text_prompt, max_pinned_frames)`: SHA-256 of those three values. A
   restore is refused with `prompt_mismatch` if the reconnecting client's fingerprint differs from
   the saved one, because the saved KV cache already contains a specific prompt.
+- `voice_fingerprint(voice_prompt, max_pinned_frames)`: the same without the text prompt, which
+  the hybrid replaces by design. Every save records it in the snapshot's `info`, and a hybrid
+  reconnect is checked against it.
 - `wrap_with_system_tags`: a copy of PersonaPlex's helper.
-- `prompt_frames`, `check_budget`, `build_resume_prompt`, `extract_questions`: used by the `text`
-  mode and the cap sweep ([05-experiments.md](05-experiments.md)).
+- `prompt_frames`, `check_budget`, `build_resume_prompt`, `build_hybrid_prompt`,
+  `extract_questions`: used by the `text` and `hybrid-gpu` modes and the cap sweep
+  ([05-experiments.md](05-experiments.md)).
 
 ### CLI (`cli.py`)
 
@@ -183,6 +205,7 @@ duplexresume-server --port 8998 --max-pinned-frames 512 \
 | `--device` | `cuda` | |
 | `--max-sessions` | `4` | Store count limit. |
 | `--session-ttl-s` | `900.0` | Store time limit. |
+| `--no-save` | off | Never save sessions. A standby that only restores snapshots another server wrote to `--snapshot-dir` (cold load), and leaves that directory as it found it. |
 
 At startup the CLI seeds all RNGs with `42424242` "as PersonaPlex's server does" and disables
 autograd globally.
@@ -192,13 +215,16 @@ autograd globally.
 The client plays a rendered interview (24 kHz WAV) as 80 ms Opus frames, either in real time
 (`pace=1`) or faster, and follows a `DisconnectPlan(at_s, gap_s, mode)`:
 
-1. connect with the role and voice prompt (and, for `restore-*` modes, a `session_id` and the
-   tier);
+1. connect with the role and voice prompt (and, for `restore-*` and `hybrid-*` modes, a
+   `session_id` and the tier);
 2. stream up to the turn boundary nearest `at_s`, then drain, that is, wait until the server has
    been quiet for 0.25 s (at most 5 s);
 3. close the WebSocket;
-4. sleep for `gap_s` (for `restore-disk-newproc`, restart the server process first);
-5. reconnect with mode-specific parameters (`_reconnect_params`) and stream the remainder.
+4. sleep for `gap_s` (for `restore-disk-newproc`, restart the server process first through the
+   `restart` hook; for `restore-disk-remote`, call the `relocate` hook first, which returns the
+   URL of a server on another machine);
+5. reconnect with mode-specific parameters (`_reconnect_params`), to that other URL for
+   `restore-disk-remote`, and stream the remainder.
 
 It records `reconnect_ms` (connect to handshake), `first_audio_ms` (handshake to first model
 audio), the fields of the `restored` event, and the text received before and after the boundary.
@@ -211,9 +237,23 @@ which satisfies the session ID rules. Modes and scoring are described in
 The runner expands a YAML config into (disconnect point, seed, mode) runs, executes each with
 `run_session`, scores it, and appends a line to `runs.jsonl` with an fsync, so that a preempted
 Modal call resumes where it stopped. The Modal app connects the runner to a server subprocess and
-provides the `restart` hook for `restore-disk-newproc`: it waits until the server's metrics log
-contains a `saved` line for the session (`saved_since`), then terminates the server and starts a
-new one. Reproduction steps are in [07-reproduce.md](07-reproduce.md).
+provides two hooks. Both first wait until the server's metrics log contains a `saved` line for
+the session written by the current process (`saved_since`).
+
+- `restart`, for `restore-disk-newproc`, then terminates the server and starts a new one.
+- `relocate`, for `restore-disk-remote`, then hands the session to a standby server in a second
+  GPU container (container B). Container A commits the Volume, writes a `reload` request into a
+  shared `modal.Dict`, and waits for B's acknowledgement; B reloads the Volume so that the new
+  snapshot is visible there, and answers with its URL, which is exposed through a Modal tunnel
+  (TLS, `wss://`). The client then reconnects to B, which cold-loads the snapshot. B is started
+  with `--no-save`, so it never writes to the Volume while A does.
+
+B is spawned once per experiment as a warm standby and has loaded the model before the first run
+starts, so its boot time is not part of any reconnect. Its request loop
+([`../src/duplexresume/standby.py`](../src/duplexresume/standby.py), `answer_requests`) ends when
+A sends `stop`, or when A's heartbeat, a counter that A bumps every 10 s, has not changed for
+120 s, which covers the case in which A is preempted or replaced before it can send `stop`.
+Reproduction steps are in [07-reproduce.md](07-reproduce.md).
 
 ## 4. Sequence: connect, talk, drop, gap, reconnect, restore
 
@@ -293,13 +333,26 @@ the event loop for its duration. Finally, a reconnect that arrives while the pre
 `_save` is still running waits on the lock, and the wait is reported as `lock_wait_ms` in the
 `restored` event.
 
+A `hybrid-gpu` run follows the same sequence with `resume=hybrid` and a different `text_prompt`
+(the role followed by the facts stated so far). The fingerprint check compares only the voice
+prompt and the cap (`voice_fingerprint`), because the text prompt is replaced by design. After the
+restore, `_hybrid` reads the ring layout of the pinned caches (`ring_layout`). If the ring has not
+wrapped, nothing has left the window and the reconnect stays a plain restore
+(`hybrid_applied: false`). Otherwise it runs `_system_prompt` for the new prompt (reset and
+prefill), copies each layer's new pinned prefix (`copy_prefix`), restores the snapshot a second
+time and splices the prefixes in (`splice_all`). The `restored` event then also carries
+`hybrid_applied`, `pinned_frames_before`, `pinned_frames_after`, `ring_dropped` and `hybrid_ms`.
+In the experiments the prefill and splice took a median of 480 and 468 ms at the two wrapped
+boundaries (paper, Section V-G). When the session ends it is saved under the new prompt's
+fingerprint, so a later plain restore must send the hybrid prompt.
+
 ## 5. Process and threading model
 
 The server is a single process with the following threads of execution.
 
 | Thread | What runs there |
 |---|---|
-| **Event loop thread** (aiohttp, asyncio) | Accepting connections, parsing requests, the receive and send loops, every model step (`_step` is called synchronously from `model_loop`), the system prompt prefill, and restore. |
+| **Event loop thread** (aiohttp, asyncio) | Accepting connections, parsing requests, the receive and send loops, every model step (`_step` is called synchronously from `model_loop`), the system prompt prefill, restore, and the hybrid splice. |
 | **Worker thread** (default executor, via `asyncio.to_thread`) | `_save`: `capture()` plus the store update and the `saved` metric. |
 | GPU | Kernels and CUDA graph replays launched from either thread. `capture` and `restore` call `torch.cuda.synchronize` so that their timings include the copies. |
 
@@ -319,7 +372,10 @@ not garbage-collected.
 In the Modal setup, one container holds two processes: the Modal function process (runner and
 client, with its own asyncio loop) and the server subprocess. For `restore-disk-newproc`, the
 function process terminates the server subprocess during the gap and starts a new one, which loads
-the model again (`modal_app.py`, `restart`).
+the model again (`modal_app.py`, `restart`). For `restore-disk-remote`, a second container on
+another GPU machine runs the `standby` function: a server subprocess bound to `0.0.0.0` with
+`--no-save`, and the request loop of `standby.py` in the function process. Container A also runs a
+daemon thread that bumps the heartbeat counter every 10 s.
 
 ## 6. One session at a time
 
@@ -331,8 +387,8 @@ up to 300 s for the handshake (`HANDSHAKE_TIMEOUT_S`), a limit that "covers wait
 lock and the prompt prefill".
 
 This restriction is inherited from PersonaPlex's server. The model holds one streaming state
-(batch size 1, `streaming_forever(1)`) and can therefore serve one conversation at a time; the
-README lists "One session at a time, as in PersonaPlex; no batching" under Limits. Many saved
+(batch size 1, `streaming_forever(1)`) and can therefore serve one conversation at a time;
+[06-results.md](06-results.md#10-limitations) lists this among the limitations. Many saved
 sessions can exist at once (up to `--max-sessions`), but only one can be live.
 
 ## 7. Where state lives during a gap
@@ -350,7 +406,7 @@ During a gap no session is running, and three pieces of state exist.
 |---|---|---|---|---|---|
 | `gpu` | Cloned tensors in GPU memory, same device as the model | Non-tensor fields (`meta`), RNG state | No | No | 37 ms / 24 ms |
 | `cpu` | Page-locked (pinned) host RAM | `meta`, RNG state | No | No | 442 ms / 31 ms |
-| `disk` | Files under `--snapshot-dir` (`/tmp/snapshots` on Modal): per-module `.safetensors` + `.json`, `extra.safetensors`, `manifest.json` | `meta`, RNG state, fp8 scales (`parts` is `None`) | Yes, if the manifest exists and the snapshot is younger than the TTL by wall clock (`_load_cold`, reported as `source: "disk-cold"`) | No: `/tmp` is container-local | 615 ms / 147 ms |
+| `disk` | Files under `--snapshot-dir` (`/tmp/snapshots` on Modal; the Volume in the cross-machine experiment): per-module `.safetensors` + `.json`, `extra.safetensors`, `manifest.json` | `meta`, RNG state, fp8 scales (`parts` is `None`) | Yes, if the manifest exists and the snapshot is younger than the TTL by wall clock (`_load_cold`, reported as `source: "disk-cold"`) | Not under `/tmp`, which is container-local; yes on the Volume | 615 ms / 147 ms |
 
 Timings are from `../results-summary/smoke/graphs.json` (snapshot of 218 MiB). The snapshot grows
 with the conversation until the ring wraps (1183 MiB at full ring); the tiers, the file format and
@@ -365,10 +421,20 @@ that text-serving systems apply to KV caches, for example
 [Mooncake (Qin et al., 2024)](10-references.md#mooncake) (paper, Section VI-C).
 
 `gpu` and `cpu` snapshots are lost when the process exits. Only `disk` snapshots survive a
-restart, and only on the same machine. Migration of a session between machines, comparable to the migration of
-running requests between instances in [Llumnix (Sun et al., 2024)](10-references.md#llumnix), is
-neither implemented nor measured (README "Limits"; paper, Section VII). The model's own clock does not advance during the
-gap: no audio arrives, no steps are taken, and `frames_seen` is the same before and after.
+restart, and a disk snapshot in a directory that another machine can read can be restored there.
+Both cases were measured. In the new-process experiment the server was replaced during the gap
+(median restart 24 s), and once the new process was running a reconnect took 257 and 426 ms at
+the two boundaries, against 235 and 404 ms in the same process. In the cross-machine experiment a
+standby server on a second GPU machine restored the snapshot from the Modal Volume. In both, the
+model's text after the reconnect was identical token for token to that of a same-process disk
+restore of the same seed, but the cross-machine reconnect took a median of 10.4 and 6.4 s, because
+the snapshot had to be committed to network storage and read back (paper, Section V-B). This is a
+migration of a session between machines, comparable to the migration of running requests between
+instances in [Llumnix (Sun et al., 2024)](10-references.md#llumnix); direct transfer of snapshots
+between machines, as in [Mooncake (Qin et al., 2024)](10-references.md#mooncake) and
+[DéjàVu (Strati et al., 2024)](10-references.md#dejavu), is not implemented (paper, Section VI-C).
+The model's own clock does not advance during the gap: no audio arrives, no steps are taken, and
+`frames_seen` is the same before and after.
 
 ## 8. Metrics log
 
@@ -379,10 +445,13 @@ time), and fsyncs after every line (`_metric`):
 |---|---|---|
 | `saved` | After a successful save | `session_id`, `save_ms`, `snapshot_bytes`, `full_bytes`, `tier`, `fp8`, `frames_seen`, `dropped_samples`, `removed_sessions` |
 | `save_failed` | `capture` raised | `session_id`, `error` (repr). The session's previous entry is also dropped. |
-| `session_end` | After every session, saved or not | `session_id`, `resume`, `steps`, `step_ms_p50`, `step_ms_p95`, `step_ms_max`, `steps_over_80ms` |
+| `session_end` | After every session, saved or not | `session_id`, `resume`, `steps`, `step_ms_p50`, `step_ms_p95`, `step_ms_max`, `steps_over_80ms`; for `resume=hybrid` also `hybrid` with the five hybrid fields of the `restored` event |
 
 The Modal app uses the `saved` lines to determine when the server can be terminated during a
-`restore-disk-newproc` gap (`saved_since` in `experiment.py`).
+`restore-disk-newproc` gap, and when the snapshot can be handed to the standby during a
+`restore-disk-remote` gap (`saved_since` in `experiment.py`). The standby keeps its own metrics log
+on container-local disk, because `volume.reload()` fails while a file on the Volume is open, and
+appends it to `standby-server.jsonl` in the results folder when it stops.
 
 ## 9. Known gaps in the code
 

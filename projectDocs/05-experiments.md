@@ -1,6 +1,6 @@
 # 05. Experiments: script, modes, configs and metrics
 
-This page specifies what an experiment run does and how each quantity in the results tables is computed. A run streams a fixed, fictional job interview into PersonaPlex ([PersonaPlex (Roy et al., 2026)](10-references.md#personaplex)) as pre-recorded candidate audio. At a turn boundary the client closes the connection, waits 5 s and reconnects in one of eight modes. The model's text stream after the boundary is then scored for recall of five facts, re-greeting and repeated questions, and the reconnect, restore and first-audio timings are recorded. Two configurations were run: `main` (50 runs) and `age_sweep` (90 runs). The configurations `newproc` and `cap_sweep` were prepared but not run in this study. All statements on this page are taken from the code and configuration files linked inline. Results are reported in [06-results.md](06-results.md), and the procedure for rerunning the experiments is given in [07-reproduce.md](07-reproduce.md).
+This page specifies what an experiment run does and how each quantity in the results tables is computed. A run streams a fixed, fictional job interview into PersonaPlex ([PersonaPlex (Roy et al., 2026)](10-references.md#personaplex)) as pre-recorded candidate audio. At a turn boundary the client closes the connection, waits 5 s and reconnects in one of ten modes. The model's text stream after the boundary is then scored for recall of five facts, re-greeting and repeated questions, and the reconnect, restore and first-audio timings are recorded. Seven experiments were run, 333 runs in total, from nine configuration files: the main experiment (`main.yaml`, 50 runs), the age sweep (`age_sweep.yaml`, `age_sweep_early.yaml` and `age_sweep_late.yaml`, 165 runs), the hybrid experiment (`hybrid.yaml`, 30), the recap ablation (`recap_ablation.yaml`, 30), the new-process experiment (`newproc.yaml`, 20), the cross-machine experiment (`remote.yaml`, 20) and the cap sweep (`cap_sweep.yaml`, 18 runs over three caps). All statements on this page are taken from the code and configuration files linked inline. Results are reported in [06-results.md](06-results.md), and the procedure for rerunning the experiments is given in [07-reproduce.md](07-reproduce.md).
 
 **Contents**
 
@@ -80,6 +80,10 @@ The complete WAV file is 257.425 + 10 = 267.425 s long. The age-sweep probe clip
 
 In the main experiment the probe is the script's next turn after the boundary: turn 5 follows the boundary near 60 s and turn 14 the boundary near 200 s. The two probes are worded differently. In the age sweep the client plays the separate probe clip (`probe_text`) immediately after the boundary, in place of the remainder of the script, and the run ends after the probe's reply window. Every age-sweep boundary is therefore probed with the same question.
 
+### The recap-ablation script
+
+[`../scripts/interview_v1_norecap.yaml`](../scripts/interview_v1_norecap.yaml) is identical to `interview_v1.yaml` except for turn 5. The candidate's request for a recap ("Before we continue, could you quickly sum up what you know about me so far?") is replaced by a question about the role ("Before we continue, could you tell me a little more about the role itself?"), so that the model is not prompted to restate the facts at about 71 to 83 s. `probe_turns` is `[14]`, the audio is rendered to `interview_v1_norecap.wav`, and the age-sweep `probe_text` is unchanged. The recap ablation uses this script; because turn 5 has different speech, its rendered boundaries are 145.875 and 206.4 s rather than 145.975 and 206.5 s (`boundary_s` in [`../results-summary/recap_ablation/runs.jsonl`](../results-summary/recap_ablation/runs.jsonl)).
+
 After rendering, [`../scripts/render_tts.py`](../scripts/render_tts.py) verifies that the boundaries nearest 60 s and 200 s fall immediately before a probe turn, and that every age-sweep point has a turn boundary within 10 s. Its `AGE_SWEEP_POINTS_S` list also contains 180 s, which `age_sweep.yaml` does not use; this adds one check and has no other effect.
 
 ## 2. Rendering: how turn times are made
@@ -100,22 +104,26 @@ Kokoro runs in a separate, temporary uv environment because its dependency pins 
 
 Source: [`../src/duplexresume/client.py`](../src/duplexresume/client.py) (`MODES`, `run_session`, `_reconnect_params`, `snapshot_params`). The server side is described in [02-architecture.md](02-architecture.md), [03-protocol.md](03-protocol.md) and [04-snapshot-and-restore.md](04-snapshot-and-restore.md).
 
-Every connection sends `text_prompt`, `voice_prompt` and `seed` as query parameters. In the `restore-*` modes the first connection also sends `session_id=<run_id>` together with `tier` and `precision`, so that the server saves the streaming state to that tier when the client disconnects.
+Every connection sends `text_prompt`, `voice_prompt` and `seed` as query parameters. In the `restore-*` and `hybrid-*` modes the first connection also sends `session_id=<run_id>` together with `tier` and `precision`, so that the server saves the streaming state to that tier when the client disconnects (`SAVED_PREFIXES`).
 
 | Mode | First connection | Behavior on reconnect (query parameters) | Run in |
 |---|---|---|---|
-| `none` | plain | No disconnect. The same connection streams through the boundary. Control. | main, age sweep |
-| `fresh` | plain | New session with the original role prompt and seed. Nothing from before the disconnect is carried over. | main, age sweep |
-| `text` | plain | New session whose `text_prompt` is a resume prompt (below). | main, age sweep |
-| `restore-gpu` | `session_id`, `tier=gpu`, `precision=bf16` | `resume=restore`, same `session_id`. The server copies the saved state back from GPU memory. | main, age sweep |
+| `none` | plain | No disconnect. The same connection streams through the boundary. Control. | main, age sweep, recap ablation, cap sweep |
+| `fresh` | plain | New session with the original role prompt and seed. Nothing from before the disconnect is carried over. | main, age sweep (seeds 1 to 3) |
+| `text` | plain | New session whose `text_prompt` is a resume prompt (below). | main, age sweep, recap ablation, cap sweep |
+| `restore-gpu` | `session_id`, `tier=gpu`, `precision=bf16` | `resume=restore`, same `session_id`. The server copies the saved state back from GPU memory. | main, age sweep, recap ablation |
 | `restore-cpu` | `tier=cpu` | As above, from pinned CPU memory | main |
-| `restore-disk` | `tier=disk` | As above, from container-local disk (`/tmp/snapshots` on Modal) | main |
+| `restore-disk` | `tier=disk` | As above, from disk in the same server process (container-local `/tmp/snapshots` on Modal; the Volume in the cross-machine experiment) | main, new process, cross-machine |
 | `restore-cpu-fp8` | `tier=cpu`, `precision=fp8` | As `restore-cpu`, but the KV caches are stored as float8 (lossy, smaller) | main |
-| `restore-disk-newproc` | `tier=disk` | The server process is restarted during the gap. The new process finds the session only through its disk snapshot. | `newproc.yaml` (not run) |
+| `restore-disk-newproc` | `tier=disk` | The server process is restarted during the gap (`restart` hook). The new process finds the session only through its disk snapshot (cold load). | new process |
+| `hybrid-gpu` | `tier=gpu` | `resume=hybrid` with a hybrid prompt (below). The server restores the state from GPU memory and, once the ring has wrapped, splices the new prompt's pinned prefix into it. | hybrid |
+| `restore-disk-remote` | `tier=disk` | During the gap the `relocate` hook hands the session to a standby server on another machine and returns its URL. The client reconnects there with `resume=restore`, and that server cold-loads the snapshot from shared storage. | cross-machine |
 
-`snapshot_params` maps the mode name to parameters: `restore-cpu-fp8` gives `tier=cpu, precision=fp8`, and `restore-disk-newproc` gives `tier=disk, precision=bf16`.
+`snapshot_params` maps the mode name to parameters: `restore-cpu-fp8` gives `tier=cpu, precision=fp8`, `restore-disk-newproc` and `restore-disk-remote` give `tier=disk, precision=bf16`, and `hybrid-gpu` gives `tier=gpu, precision=bf16`.
 
-The restore request carries the same `text_prompt` and `voice_prompt` as the original connection. The server checks a fingerprint of (voice prompt, text prompt, `max_pinned_frames`) and rejects a mismatch with `prompt_mismatch` (see [04-snapshot-and-restore.md](04-snapshot-and-restore.md)).
+The restore request carries the same `text_prompt` and `voice_prompt` as the original connection. The server checks a fingerprint of (voice prompt, text prompt, `max_pinned_frames`) and rejects a mismatch with `prompt_mismatch` (see [04-snapshot-and-restore.md](04-snapshot-and-restore.md)). The hybrid request carries a different `text_prompt` by design, and the server checks only the voice prompt and the cap (`voice_fingerprint`).
+
+`restore-disk-newproc` and `restore-disk-remote` need a hook from the caller (`restart` and `relocate` in `run_session` and `run_matrix`). Only the Modal app provides them, and both modes fail with `ValueError` before any run starts if their hook is missing (Section 6).
 
 ### The `text` resume prompt
 
@@ -139,7 +147,20 @@ Continue the interview; do not greet again.
 
 Text replay in this form is an instance of summary-based dialogue memory ([Wang et al., 2023](10-references.md#recsum); [MemGPT (Packer et al., 2023)](10-references.md#memgpt)), restricted to what fits in the pinned prompt.
 
-The server wraps the prompt in `<system> ... <system>` and pins it. If the prompt does not fit in `max_pinned_frames`, the server returns the error event `prompt_too_long`. Such a run is recorded with the error as a result, not treated as an infrastructure failure. No run in `main` or `age_sweep` produced this error; both tables report 0 errors. The frame cost of a prompt is `round(12.5 x voice seconds) + text tokens + 11` (`prompt_frames`). Because the resume prompt grows with the number of questions asked, the reconnect time of `text` increases with the boundary (see [06-results.md](06-results.md#reconnect-latency)).
+### The `hybrid-gpu` prompt
+
+The hybrid prompt is built by `build_hybrid_prompt` in [`../src/duplexresume/prompt.py`](../src/duplexresume/prompt.py):
+
+```
+<role_prompt>
+What the candidate told you: <facts summary>
+```
+
+The facts summary is the same as for text replay: every fact stated up to the boundary, taken from the script, so the hybrid pins all facts stated so far, not only those that have left the window, and represents the same best case (paper, Section III-C). The prompt has no list of questions and no "do not greet again", because the restored dialogue state already holds the conversation. In the experiments this prompt occupied 158 pinned frames, against 121 for the role prompt alone. The splice that places it in the restored cache is described in [04-snapshot-and-restore.md](04-snapshot-and-restore.md#hybrid-restore-splicing-a-new-pinned-prefix).
+
+### Prompt length and the pinned cap
+
+The server wraps the prompt in `<system> ... <system>` and pins it. If the prompt does not fit in `max_pinned_frames`, the server returns the error event `prompt_too_long`. Such a run is recorded with the error as a result, not treated as an infrastructure failure. No run in any experiment produced this error; every summary table reports 0 errors. The frame cost of a prompt is `round(12.5 x voice seconds) + text tokens + 11` (`prompt_frames`). Because the resume prompt grows with the number of questions asked, the reconnect time of `text` increases with the boundary (see [06-results.md](06-results.md#reconnect-latency)).
 
 ## 4. Disconnect boundaries
 
@@ -153,15 +174,15 @@ Configs specify target times (`disconnect_at_s`), and the client never disconnec
 | 200 | 206.5 | +6.5 | 13 | 14 (probe, main) |
 | 240 | 238.5 | −1.5 | 15 | 16 |
 
-The `boundary_s` field in every line of `runs.jsonl` confirms these values. Because the client uses the nearest boundary, three of the five age-sweep boundaries (114.7, 146.0 and 238.5 s) precede their targets.
+The `boundary_s` field in every line of `runs.jsonl` confirms these values. Because the client uses the nearest boundary, three of the five age-sweep boundaries (114.7, 146.0 and 238.5 s) precede their targets. The recap ablation uses its own rendered script, in which the targets 150 and 200 s map to 145.875 and 206.4 s (the paper rounds the first to 145.9 s).
 
 In the client the boundary is converted to a frame index, `round(boundary_s / 0.08)`. The audio before it forms the head and the remainder the tail; in a probe run (age sweep) the probe clip replaces the tail. The boundary is computed for every mode, including `none`, which streams through it on a single connection but is scored in the same window as the modes that disconnect there.
 
-Before disconnecting, the client drains the connection: it waits until the server has sent nothing for 0.25 s (at most 5 s), so that the model's response to the last frames is received. In the logged runs the server received every frame sent before the boundary, and no samples were dropped at the save (`dropped_samples` was 0 in all 98 saves).
+Before disconnecting, the client drains the connection: it waits until the server has sent nothing for 0.25 s (at most 5 s), so that the model's response to the last frames is received. In the logged runs no audio samples were dropped at the disconnect (paper, Section III-B).
 
 ## 5. The gap and the model's clock
 
-`gap_s` is 5 in every config. The client sleeps for `max(0, gap_s x pace − time already spent)`, which is 5 s of wall time at pace 1. For `restore-disk-newproc` the server restart takes place within the gap, and a restart longer than 5 s lengthens the gap; its duration is recorded as `restart_ms`.
+`gap_s` is 5 in every config. The client sleeps for `max(0, gap_s x pace − time already spent)`, which is 5 s of wall time at pace 1. For `restore-disk-newproc` the server restart takes place within the gap, and a restart longer than 5 s lengthens the gap; its duration is recorded as `restart_ms` (median 24 s in the new-process experiment). For `restore-disk-remote` the hand-over to the other machine takes place within the gap in the same way and is recorded as `relocate_ms` (median 7.2 and 12.0 s at the two boundaries). Neither affects the model, which takes no steps during the gap.
 
 The model's clock is paused during the gap. PersonaPlex advances one step per incoming 80 ms audio frame ([Moshi (Défossez et al., 2024)](10-references.md#moshi)), and no audio arrives during the gap, so the model takes no steps and the 5 s gap does not age its memory. All times in the records (`text_before`, `text_after`, `boundary_s`) are therefore given in script time, defined as the number of user audio frames sent so far × 0.08 s. Each piece of model text is stamped with the script time at which it arrived.
 
@@ -173,12 +194,12 @@ Configs are stored in [`../experiments/`](../experiments/) and loaded by `load_c
 |---|---|
 | `name` | Results directory name (`/data/results/<name>` on Modal) |
 | `script` | Path to the timed script, relative to the config file |
-| `max_pinned_frames` | The cap on the pinned system prompt with which the server is started (512 everywhere) |
+| `max_pinned_frames` | The cap on the pinned system prompt with which the server is started (512 in every file; the cap sweep overrides it per call) |
 | `seeds` | Seed list, sent to the server as `seed` (PersonaPlex `seed_all`) |
 | `disconnect_at_s` | Target times (mapped to boundaries, Section 4) |
 | `gap_s` | Seconds between disconnect and reconnect |
 | `modes` | Modes to run |
-| `probe` | `true` for the age sweep: play the probe clip after the boundary, then stop |
+| `probe` | `true` for the age sweep, the hybrid experiment and the recap ablation: play the probe clip after the boundary, then stop |
 | `gpu_usd_per_s` | GPU price per second, used only for the `$ per 1k reconnects` column of `summary.md` (Section 9) |
 | `pace` | Wall seconds per second of script audio (default 1.0, Section 8) |
 | `mode_seeds` | Run a mode on only the first N seeds (Section 7) |
@@ -196,28 +217,74 @@ The matrix is ordered by disconnect point, then seed, then mode (`expand`). Mode
 | Runs | 2 × (5 + 3 + 5 + 5 + 1 + 1 + 5) = **50** |
 | Estimate in the config comment | about 4.5 A100 hours at pace 1 |
 
-### Run: `age_sweep.yaml`
+### Run: `age_sweep.yaml`, `age_sweep_early.yaml` and `age_sweep_late.yaml`
+
+The age sweep has ten seeds per boundary, from three files that share the script, the probe and every setting, so that their runs add up to one table.
+
+| Setting | `age_sweep.yaml` | `age_sweep_early.yaml` | `age_sweep_late.yaml` |
+|---|---|---|---|
+| Targets → boundaries | 60 → 65.75, 120 → 114.725, 150 → 145.975, 200 → 206.5, 240 → 238.5 s | 60, 120, 150 (as left) | 200, 240 (as left) |
+| Modes | `none, fresh, text, restore-gpu` | `none, text, restore-gpu` | `none, text, restore-gpu` |
+| Seeds | 1 to 5; `mode_seeds: {fresh: 3}` | 6 to 10 | 6 to 10 |
+| Probe | yes: the probe clip immediately after the boundary, after which the run ends | yes | yes |
+| Runs | 5 × (5 + 3 + 5 + 5) = **90** | 3 × 3 × 5 = **45** | 2 × 3 × 5 = **30** |
+
+`fresh` is left out of the two later files because it recalled nothing at any boundary with seeds 1 to 5. All three ran on 80 GB A100 cards (paper, Section IV-E). The comment in `age_sweep_late.yaml` quotes the five-seed result that motivated it (text replay 0.52 against restore 0.08 at 238.5 s); with ten seeds the values are 0.56 and 0.08 ([06-results.md](06-results.md#4-age-sweep-165-runs-ten-seeds-per-boundary)).
+
+The comment in `age_sweep.yaml` predicted that the crossover, the boundary beyond which text replay recalls more than restore, would lie near `(2048 − pinned prompt frames) / 12.5` s, "about 123 s at the 512-frame cap". That prediction assumed a pinned prompt that fills the entire 512-frame cap. The prompt occupied 121 frames, as the cache reports, which gives a sliding window of about 154 s, and the crossover was observed between 207 and 239 s ([06-results.md](06-results.md#6-the-crossover-between-207-and-239-s)).
+
+### Run: `hybrid.yaml`
 
 | Setting | Value |
 |---|---|
-| Targets → boundaries | 60 → 65.75, 120 → 114.725, 150 → 145.975, 200 → 206.5, 240 → 238.5 s |
-| Modes | `none, fresh, text, restore-gpu` |
-| Seeds | 1 to 5; `mode_seeds: {fresh: 3}` |
-| Probe | yes: the probe clip immediately after the boundary, after which the run ends |
-| Runs | 5 × (5 + 3 + 5 + 5) = **90** |
-| Estimate in the config comment | about 4.5 A100 hours at pace 1 |
+| Targets → boundaries | 60 → 65.75, 200 → 206.5, 240 → 238.5 s |
+| Modes | `hybrid-gpu` |
+| Seeds | 1 to 10 |
+| Probe | yes, the same probe as the age sweep |
+| Runs | 3 × 10 = **30** |
 
-The comment in `age_sweep.yaml` predicted that the crossover, the boundary beyond which text replay recalls more than restore, would lie near `(2048 − pinned prompt frames) / 12.5` s, "about 123 s at the 512-frame cap". That prediction assumed a pinned prompt that fills the entire 512-frame cap. The paper estimates that the prompt occupied about 120 frames, which gives a sliding window of roughly 154 s, and the crossover was observed between 207 and 239 s ([06-results.md](06-results.md#6-the-crossover-between-207-and-239-s)).
+The `restore-gpu` and `text` controls for these seeds and boundaries are the age-sweep runs and are not repeated. At 65.75 s the ring has not wrapped, so the server performs a plain restore (`hybrid_applied: false`); at 206.5 and 238.5 s it splices. The experiment ran on 40 GB A100 cards, whereas its controls ran on 80 GB cards.
 
-### Not run: `newproc.yaml`
+### Run: `recap_ablation.yaml`
 
-This config compares `restore-disk` with `restore-disk-newproc` at 60 and 200 s with 5 seeds, 20 runs in total. The config comment estimates "about 1 to 1.5 A100 hours", because each newproc run reloads the model. The restart hook is defined in `modal_app.py` (`_run_matrix.restart`). It waits until the server's metrics log contains a `saved` line for the session written by the current process (`saved_since`, timeout 120 s), then terminates the process and starts a new one. A `newproc` mode without a restart hook fails with `ValueError` before any run starts. The local `duplexresume-exp run` CLI passes no hook, so this config can only be run through Modal.
+| Setting | Value |
+|---|---|
+| Script | `../results/audio/interview_v1_norecap.timed.yaml`, rendered from [`../scripts/interview_v1_norecap.yaml`](../scripts/interview_v1_norecap.yaml) (Section 1) |
+| Targets → boundaries | 150 → 145.875, 200 → 206.4 s |
+| Modes | `none, text, restore-gpu` |
+| Seeds | 1 to 5 |
+| Probe | yes, the same probe as the age sweep |
+| Runs | 2 × 3 × 5 = **30** |
 
-### Not run: `cap_sweep.yaml`
+The ablation tests the explanation of the crossover in the paper's Section VI-A: that recall at about 206 s survives only because the model restates the facts after the recap request at 65.75 s. Its runs are compared with seeds 1 to 5 of `age_sweep.yaml` at 145.975 and 206.5 s, which used the original script ([06-results.md](06-results.md#removing-the-models-recap)). It ran on 80 GB A100 cards.
 
-This config runs `none` and `text` at 200 s with 3 seeds, 6 runs per cap, at caps of 512, 768 and 1024 frames. Through Modal (`sweep` → `cap_sweep(cap)`), the server is started with `--max-pinned-frames <cap>` and results are written to `cap_sweep-<cap>`; the local CLI's `--max-pinned-frames` override applies the same renaming. The config is intended to measure how much re-sent text fits in the pinned prompt and what a larger cap costs in step time.
+### Run: `newproc.yaml`
 
-Neither config was run in this study ([06-results.md](06-results.md#not-run)). A run of `newproc.yaml` was in progress at the time of writing; its results are not reported here.
+| Setting | Value |
+|---|---|
+| Targets → boundaries | 60 → 65.75, 200 → 206.5 s |
+| Modes | `restore-disk, restore-disk-newproc` |
+| Seeds | 1 to 5 |
+| Probe | no: the script continues after the boundary |
+| Runs | 2 × 2 × 5 = **20** |
+
+Each `restore-disk-newproc` run is paired with the `restore-disk` run of the same seed in the same process. The restart hook is defined in `modal_app.py` (`_run_matrix.restart`). It waits until the server's metrics log contains a `saved` line for the session written by the current process (`saved_since`, timeout 120 s), then terminates the process and starts a new one, which loads the model again. This config runs only through Modal: the local `duplexresume-exp run` CLI passes no restart hook, and a config containing `restore-disk-newproc` then fails with `ValueError` before any run starts. Its results are in [`../results-summary/newproc/`](../results-summary/newproc/).
+
+### Run: `remote.yaml`
+
+| Setting | Value |
+|---|---|
+| Targets → boundaries | 60 → 65.75, 200 → 206.5 s |
+| Modes | `restore-disk, restore-disk-remote` |
+| Seeds | 1 to 5 |
+| Probe | no |
+| Runs | 2 × 2 × 5 = **20** |
+
+When a config contains `restore-disk-remote`, `modal_app.py` spawns a warm standby server in a second GPU container for the whole experiment and writes every disk snapshot of the experiment, the `restore-disk` control's included, to the Modal Volume (`/data/xfer-snapshots/<name>`), so that both modes save to the same storage. The relocate hook (`_run_matrix.relocate`) waits for the `saved` line, commits the Volume, has the standby reload it, and returns the standby's `wss://` URL; the standby cold-loads the snapshot when the client reconnects ([02-architecture.md](02-architecture.md#experiment-runner-and-modal-app-experimentpy-modal_apppy)). As with `newproc.yaml`, this config runs only through Modal: the local CLI passes no relocate hook, and `restore-disk-remote` then fails with `ValueError`. The results are in [`../results-summary/remote/`](../results-summary/remote/).
+
+### Run: `cap_sweep.yaml`
+
+This config runs `none` and `text` at 200 s (boundary 206.5 s) with 3 seeds, 6 runs per cap, at caps of 512, 768 and 1024 frames, 18 runs in all. Through Modal (`sweep` → `cap_sweep(cap)`), the server is started with `--max-pinned-frames <cap>` and results are written to `cap_sweep-<cap>`; the local CLI's `--max-pinned-frames` override applies the same renaming. The config was intended to measure how much re-sent text fits in the pinned prompt and what a larger cap costs. Every output was identical across the three caps, because the text-replay prompt of this script fits within 512 frames ([06-results.md](06-results.md#cap-sweep)).
 
 ## 7. `mode_seeds`
 
@@ -241,7 +308,7 @@ The smoke test ([`modal_app.py`](../modal_app.py) `smoke`) checks this assumptio
 pace_check (0.5 vs 1.0): DIFFERENT ['restore-gpu-060-s1']: keep pace 1
 ```
 
-The step time accounts for this result. With CUDA graphs a step takes 57.6 ms at p50 and 62.2 ms at p95 ([`../results-summary/smoke/graphs.json`](../results-summary/smoke/graphs.json)), which does not fit within half a frame (40 ms). Both configs were therefore run at `pace: 1.0`, as their saved `config.yaml` files show. Because the pace is part of the saved config, resuming at a different pace raises `ConfigMismatch` rather than mixing paces in one table.
+The step time accounts for this result. With CUDA graphs a step takes 57.6 ms at p50 and 62.2 ms at p95 ([`../results-summary/smoke/graphs.json`](../results-summary/smoke/graphs.json)), which does not fit within half a frame (40 ms). Every experiment was therefore run at `pace: 1.0`, as the saved `config.yaml` files in [`../results-summary/`](../results-summary/) show. Because the pace is part of the saved config, resuming at a different pace raises `ConfigMismatch` rather than mixing paces in one table.
 
 ## 9. Metrics, exactly as computed
 
@@ -259,14 +326,14 @@ For modes that reconnect, `text_before` is the text from the first connection an
 
 `recall(text, facts)` returns, for each fact, `True` if any accepted phrasing, normalized, occurs in the normalized text. `recall_rate` is the number of facts matched divided by 5.
 
-The scoring window differs between the two experiments:
+The scoring window depends on whether the config sets `probe`:
 
 | Experiment | Window (script time) | Concretely |
 |---|---|---|
-| main (`probe: false`) | `[boundary, start of the turn after the boundary turn)` (`_window_end`) | 65.75 → 82.975 s (17.2 s: turn 5 and its reply window); 206.5 → 225.05 s (18.55 s: turn 14 and its reply window) |
-| age sweep (`probe: true`) | `[boundary, boundary + probe_end_s + probe_reply_window_s)` | boundary → boundary + 6.1 + 12 = 18.1 s: the probe clip and its reply window, after which the run ends |
+| main, new process, cross-machine, cap sweep (`probe: false`) | `[boundary, start of the turn after the boundary turn)` (`_window_end`) | 65.75 → 82.975 s (17.2 s: turn 5 and its reply window); 206.5 → 225.05 s (18.55 s: turn 14 and its reply window) |
+| age sweep, hybrid, recap ablation (`probe: true`) | `[boundary, boundary + probe_end_s + probe_reply_window_s)` | boundary → boundary + 6.1 + 12 = 18.1 s: the probe clip and its reply window, after which the run ends |
 
-Because the two experiments ask different questions in different windows, their recall values are not comparable with each other. Section V-E of the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf)) and [06-results.md](06-results.md#7-question-wording-sensitivity) show how strongly the wording of the question alone affects recall.
+Because the two kinds of run ask different questions in different windows, their recall values are not comparable with each other. Section V-H of the paper ([`../paper/duplexresume.pdf`](../paper/duplexresume.pdf)) and [06-results.md](06-results.md#7-question-wording-sensitivity) show how strongly the wording of the question alone affects recall.
 
 The heuristic has the following known failure cases, illustrated by the run records:
 
@@ -296,7 +363,9 @@ The heuristic has the following known failure cases, illustrated by the run reco
 | `snapshot_bytes` | server, `restored` event | Bytes of the stored snapshot (shown as MiB = bytes / 2^20) |
 | `lock_wait_ms` | server, `restored` event | Part of the reconnect spent waiting for the session lock, which is held while the previous connection's state is saved. Restore modes only. |
 | `restart_ms` | client | `restore-disk-newproc` only: server restart time within the gap |
-| `restore_source` | server | `memory` (found in the session store) or `disk-cold` (loaded from a snapshot written by an earlier process). Every restore in `main` and `age_sweep` was `memory`. |
+| `relocate_ms` | client | `restore-disk-remote` only: from the start of the relocate hook until the other server can restore the session (Volume commit, standby reload and acknowledgement) |
+| `restore_source` | server | `memory` (found in the session store) or `disk-cold` (loaded from a snapshot written by another process). Every restore was `memory` except the `restore-disk-newproc` and `restore-disk-remote` runs, which were all `disk-cold`. |
+| `hybrid` | server, `restored` event | `hybrid-gpu` only: `hybrid_applied`, `pinned_frames_before`, `pinned_frames_after`, `ring_dropped` and `hybrid_ms` ([03-protocol.md](03-protocol.md#restored)) |
 
 In the summary table the restore, reconnect and first-audio columns are medians (p50) over the runs in the cell that have the value. The snapshot size in MiB is also a median.
 
@@ -305,17 +374,17 @@ In the summary table the restore, reconnect and first-audio columns are medians 
 When the config sets `gpu_usd_per_s`, `summary.md` contains a `$ per 1k reconnects` column (`_cost` in `experiment.py`), computed as:
 
 ```
-seconds = median over runs of (reconnect_ms − lock_wait_ms + restart_ms) / 1000
+seconds = median over runs of (reconnect_ms − lock_wait_ms + restart_ms + relocate_ms) / 1000
 $ per 1k = seconds × gpu_usd_per_s × 1000
 ```
 
-`lock_wait_ms` and `restart_ms` count as 0 when absent. The column approximates the GPU time for which one reconnect occupies the single-session server: the reconnect itself, excluding the wait for the previous save, plus the server restart in newproc runs. The paper does not report this column, and the tables in [06-results.md](06-results.md) omit it.
+`lock_wait_ms`, `restart_ms` and `relocate_ms` count as 0 when absent. The column approximates the GPU time for which one reconnect occupies the single-session server: the reconnect itself, excluding the wait for the previous save, plus the server restart in newproc runs or the hand-over in cross-machine runs. The paper does not report this column, and the tables in [06-results.md](06-results.md) omit it.
 
 ### Other table columns
 
 - `n`: number of runs in the cell.
 - `recall (mean ± sd)`: mean and sample standard deviation of `recall_rate`. A cell with one run shows the single value.
-- `errors`: number of runs with any error string. Both run tables show 0.
+- `errors`: number of runs with any error string. Every committed table shows 0.
 
 ## 10. Resuming after preemption, and `ConfigMismatch`
 
@@ -332,5 +401,5 @@ Each run directory also contains `record.json` (the full record, including `text
 This design has the following practical consequences:
 
 - A resume must use the same config and the same `--pace`; otherwise it fails with `ConfigMismatch`.
-- On Modal the directory name is fixed (`results/<name>`). Rerunning a finished experiment on the same Volume either skips every run (identical config) or raises `ConfigMismatch` (any change). Because the script path is part of the config, moving the code root also counts as a change. The committed `results-summary/*/config.yaml` files record `script: /root/plexrestore/...` from before the project was renamed, whereas the current `modal_app.py` uses `/root/duplexresume`. To start over, move or delete the old directory on the Volume first ([07-reproduce.md](07-reproduce.md#starting-over-on-the-same-volume)).
+- On Modal the directory name is fixed (`results/<name>`). Rerunning a finished experiment on the same Volume either skips every run (identical config) or raises `ConfigMismatch` (any change). Because the script path is part of the config, moving the code root also counts as a change. The committed `config.yaml` files of `main` and `age_sweep` record `script: /root/plexrestore/...` from before the project was renamed; the later experiments and the current `modal_app.py` use `/root/duplexresume`. To start over, move or delete the old directory on the Volume first ([07-reproduce.md](07-reproduce.md#starting-over-on-the-same-volume)).
 - Locally, `duplexresume-exp run` defaults to a new timestamped directory, `results/<YYYYmmdd-HHMMSS>-<name>`. Pass `--results-dir` to resume an existing one.

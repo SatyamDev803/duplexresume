@@ -14,8 +14,10 @@ failures ([DéjàVu (Strati et al., 2024)](10-references.md#dejavu)); the differ
 the cache cannot be recomputed from a text history and that it must be restored under CUDA graph
 execution. This page describes
 [`../src/duplexresume/snapshot.py`](../src/duplexresume/snapshot.py) and
-[`../src/duplexresume/session_store.py`](../src/duplexresume/session_store.py), the exactness
-check in [`../scripts/smoke.py`](../scripts/smoke.py), and the measured sizes and timings.
+[`../src/duplexresume/session_store.py`](../src/duplexresume/session_store.py), the hybrid splice
+in [`../src/duplexresume/hybrid.py`](../src/duplexresume/hybrid.py) (Section 4), the exactness
+check in [`../scripts/smoke.py`](../scripts/smoke.py), and the measured sizes and timings,
+including restores in a new process and on another machine (Section 5).
 
 **Contents**
 
@@ -67,7 +69,7 @@ The `Snapshot` dataclass:
 | `trimmed` | module key to `{name: slot dimension}` for tensors saved only up to their filled slots |
 | `full_shapes` | module key to `{name: full shape}` for trimmed tensors, used by the restore check |
 | `scales` | module key to `{name: fp8 scale tensor}` |
-| `info` | caller's JSON fields; the server passes `frames_seen` and `saved_at` |
+| `info` | caller's JSON fields; the server passes `frames_seen`, `saved_at` and `voice_fingerprint` (checked by a hybrid reconnect) |
 
 Capture proceeds in the following steps.
 
@@ -225,6 +227,65 @@ II-B and Algorithm 1). The smoke test checks this with graphs enabled and disabl
 also
 [01-concepts.md](01-concepts.md#8-cuda-graphs-and-why-restore-must-be-in-place).
 
+### Hybrid restore: splicing a new pinned prefix
+
+The hybrid reconnect ([`../src/duplexresume/hybrid.py`](../src/duplexresume/hybrid.py), called
+from `_hybrid` in [`../src/duplexresume/server.py`](../src/duplexresume/server.py)) restores the
+snapshot and then replaces the pinned prefix of every `PinnedRingKVCache` with the prefix of a new
+system prompt that carries a summary of the facts stated so far (paper, Section III-C).
+
+**Layout of a pinned ring.** Let *W* be the capacity (2048 slots), *n* the number of pinned frames
+and *E* the number of frames written (`end_offset`).
+
+- Slots `[0, n)` hold the pinned prefix. At every step `complete()` re-encodes these keys from
+  `pinned_keys`, which holds them at positions 0 to *n* − 1, at positions `[E − W, E − W + n)`,
+  immediately before the oldest ring entry.
+- Slots `[n, W)` form the ring. The entry for absolute position *p* ≥ *n* is stored in slot
+  `σ_n(p) = n + (p − n) mod (W − n)` and keeps its key encoded at *p*.
+
+Once the ring has wrapped (*E* > *W*), the model attends to the *W* consecutive positions
+`[E − W, E)`: the prefix followed by the most recent *W* − *n* ring entries.
+
+**The splice.** Splicing a prefix of *n'* frames keeps *E* and rebuilds that run as the new prefix
+followed by the most recent *W* − *n'* entries of the old run, each moved from slot `σ_n(p)` to
+slot `σ_n'(p)` (`splice_prefix`).
+
+- If *n'* > *n*, the oldest *n'* − *n* ring entries are dropped, because the window shrinks to
+  make room for the longer prompt.
+- If *n'* < *n*, the run reaches back into the old prefix, and its last *n* − *n'* entries stay
+  as ordinary ring entries at the positions at which the model last attended them. They are the
+  oldest entries, so the next frames overwrite them first.
+
+Ring keys are moved but not re-encoded, because each was encoded at its own position, and values
+carry no position. The prefix keys are re-encoded with moshi's `rotate_rope_keys` at the shift
+`E − W`, where `complete()` would place them, eagerly rather than compiled
+(`no_compile`), because compiling on the first reconnect would cost seconds. `pinned_keys` and
+`pinned_n` are updated to the new prefix. Every write is in place (a gather of the kept slots
+into a copy, then `index_copy_` into the cache), so the tensors captured by the CUDA graphs keep
+their storage. `splice_prefix` raises `ValueError` if the ring has not wrapped, if *n'* is not
+between 1 and `max_pinned`, or if the prefix's shape or dtype does not fit the cache.
+
+**The server's procedure.** `_hybrid` runs after the ordinary restore.
+
+1. `ring_layout(pinned_caches(lm_gen))` reads *E*, *W* and *n*, which every layer shares. If
+   there is no pinned cache or the ring has not wrapped, nothing has left the window, and the
+   reconnect stays a plain restore (`hybrid_applied: false`).
+2. Otherwise the server runs the request's system prompt the fresh way (`_system_prompt`: reset
+   and prefill), which fails with `prompt_too_long` if the prompt exceeds the cap.
+3. It copies each layer's new pinned prefix (`copy_prefix`: keys at positions 0 to *n'* − 1, and
+   values).
+4. It restores the snapshot a second time and splices the prefixes into every layer
+   (`splice_all`).
+
+The hybrid changes the restored state by design, so exactness in the sense of Section 9 applies
+to its restore step and not to the spliced state. Before the wrap it is a plain restore and is
+exact. In the hybrid experiment the prefix grew from 121 to 158 frames, so the splice discarded
+the oldest 37 frames (3.0 s) of context; the prefill and splice took a median of 480 and 468 ms,
+and the reconnect 538 and 518 ms, at the 206.5 and 238.5 s boundaries (paper, Section V-G). The
+splice is tested on moshi's own `PinnedRingKVCache` against an attention context derived
+independently with `apply_rope` (`../tests/test_hybrid_splice.py`), and end to end through the
+server and client on the fakes (`../tests/test_hybrid.py`).
+
 ## 5. Storage tiers and the disk format
 
 | | `gpu` | `cpu` | `disk` |
@@ -270,7 +331,7 @@ The per-module pair is the format written by PersonaPlex's own `save_streaming_s
   "fp8": false,
   "trimmed": {"lm_gen": {"<name>.kv_cache.cache": 3, "...": 3}, "...": {}},
   "full_shapes": {"lm_gen": {"<name>.kv_cache.cache": [2, 1, 32, 2048, 128]}, "...": {}},
-  "info": {"frames_seen": "<int>", "saved_at": "<unix time>"}
+  "info": {"frames_seen": "<int>", "saved_at": "<unix time>", "voice_fingerprint": "<sha256 hex>"}
 }
 ```
 
@@ -300,6 +361,25 @@ After a server restart the store is empty. On `resume=restore` for an unknown ID
 `time.time() - info.saved_at` exceeds the store's TTL. A cold-loaded entry is used for that restore
 only and is not inserted into the store; the session's next save creates a new entry. The event
 reports `source: "disk-cold"`.
+
+A cold load is what makes a disk snapshot outlive the server process and the machine. Two
+experiments measured it (paper, Section V-B; [06-results.md](06-results.md)).
+
+- **New process** (`restore-disk-newproc`). The server was stopped after the save and a new
+  process was started during the gap (median restart 24 s). Once the new process was running, a
+  reconnect took a median of 257 and 426 ms at the 65.75 and 206.5 s boundaries, against 235 and
+  404 ms for a disk restore in the same process.
+- **Other machine** (`restore-disk-remote`). A standby server on a second GPU machine, started with
+  `--no-save`, read the snapshot from the Modal Volume, which both containers mount. Making the
+  snapshot visible there (a Volume commit on the first machine and a reload on the second) took a
+  median of 7.2 and 12.0 s before the reconnect, and the cold load itself 9.0 and 5.0 s, so the
+  reconnect took 10.4 and 6.4 s. These times include network storage and a TLS tunnel and are an
+  upper bound for moving a snapshot between machines.
+
+In all ten seed pairs of each experiment, the model's text after the reconnect was identical token
+for token to that of a same-process disk restore of the same seed (2232 and 2264 tokens in total),
+and so were the scores. The snapshot, including its CUDA RNG state, therefore reproduced the same
+tokens on the second machine.
 
 ## 6. The fp8 variant and why it is lossy
 
@@ -332,7 +412,7 @@ diverge. The smoke test is consistent with this account: with fp8, 1 of 20 subse
 after 50 frames, and 0 of 20 after the ring had wrapped (Section 10). The paper
 describes this tier as lossy, and the paper suggests that KV cache quantization should be evaluated
 against exactness, not only against task accuracy, when the cache holds the conversation (Section
-VI-C). Its recall results (paper, Section V-F) are summarized in [06-results.md](06-results.md).
+VI-C). Its recall results (paper, Section V-I) are summarized in [06-results.md](06-results.md).
 
 In the code, the `precision` parameter applies to any tier, but only the `cpu` tier with fp8
 (`restore-cpu-fp8`) was measured.
@@ -447,11 +527,14 @@ graphs and 318.0/373.0 ms without.
 
 | Quantity | Value | Source in the paper |
 |---|---|---|
-| Snapshot after 942 frames (disconnect at 65.75 s) | 630 MiB exact, 371 MiB fp8 | Section III-A; Appendix A, Table VI |
-| Snapshot at the 206.5 s disconnect (ring full) | 1183 MiB exact, 648 MiB fp8 | Appendix A, Table VI; Section V-B |
-| GPU restore, median | 15.7 ms | Section V-B |
-| Reconnect (client reconnect to handshake), median | restore GPU 31, CPU 59, CPU fp8 62, disk 168; fresh 326; text replay 677 ms | Fig. 1 |
+| Snapshot after 942 frames (disconnect at 65.75 s) | 630 MiB exact, 371 MiB fp8 | Section III-A; Appendix A, Table VII |
+| Snapshot at the 206.5 s disconnect (ring full) | 1183 MiB exact, 648 MiB fp8 | Appendix A, Table VII; Section V-C |
+| GPU restore, median | 15.7 ms | Section V-C |
+| Reconnect (client reconnect to handshake), median | restore GPU 31, CPU 59, CPU fp8 61, disk 168; fresh 326; text replay 677 ms | Fig. 1 |
 | Reconnect maxima | 47, 68, 64, 197, 486 and 825 ms (same order) | Fig. 1 caption |
+| Disk restore, same process / new process, median reconnect | 235 / 257 ms at 65.75 s, 404 / 426 ms at 206.5 s | Section V-B |
+| Disk restore on another machine, median reconnect | 10.4 s at 65.75 s, 6.4 s at 206.5 s | Section V-B |
+| Hybrid, median reconnect | 36 ms at 65.75 s (not applied), 538 ms at 206.5 s, 518 ms at 238.5 s | Section V-G |
 
 The single scripted smoke session (`../results-summary/smoke/pace_check.txt`) reports, for
 `restore-gpu` at 60 s: restore 22.6 ms, reconnect 40.4 ms, snapshot 629.9 MiB.
@@ -507,7 +590,8 @@ The derived values agree with the measurements as follows.
 Two consequences follow from the derivation. First, `pinned_keys` is a fixed cost set by
 `--max-pinned-frames` rather than by the prompt's actual length, so a larger cap (the cap sweep uses
 768 and 1024; see [05-experiments.md](05-experiments.md)) enlarges every snapshot proportionally.
-This was not measured in the smoke results. Second, fp8 cannot halve the snapshot, because the
+This was not measured: the smoke test ran at the 512-frame cap, and the cap sweep ran only the
+`none` and `text` modes, which save no snapshot. Second, fp8 cannot halve the snapshot, because the
 128 MiB pinned-key copy is never quantized (it is not a ring `cache` tensor), while Mimi's float32
 caches shrink by a factor of four.
 
@@ -515,6 +599,6 @@ caches shrink by a factor of four.
 
 | Topic | Code | Paper | Note |
 |---|---|---|---|
-| `restore-disk-newproc` | Implemented: disk snapshot, server restart, cold load | Paper Section VII states that restarting the server process during the gap was not measured | No results for it in `results-summary/`. |
+| `restore-disk-newproc`, `restore-disk-remote` | Implemented: disk snapshot, then a server restart or a standby on another machine, then a cold load | Measured (Section V-B): token for token identical to a same-process disk restore | Results in `results-summary/newproc/` and `results-summary/remote/`. The token counts (2232 and 2264) come from the per-run transcripts, which are not committed. |
 | CPU save vs restore time | | | 442 ms save vs 31 ms restore at 50 frames; cause not established (Section 10). |
 | Unhandled restore errors | `SnapshotMismatch` and bad manifests are not caught in the server | | See [02-architecture.md](02-architecture.md#9-known-gaps-in-the-code). |

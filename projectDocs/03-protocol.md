@@ -35,7 +35,9 @@ GET /api/chat   (WebSocket upgrade)
 This is the only route (`SessionServer.make_app`). The CLI binds `localhost:8998` by default
 ([02-architecture.md](02-architecture.md#cli-clipy)). The server has no TLS and no
 authentication; in the experiments, server and client share one container and communicate over
-`ws://localhost:8998/api/chat`.
+`ws://localhost:8998/api/chat`. The one exception is the standby server of the cross-machine
+experiment, which binds `0.0.0.0` and is reached over `wss://` through a Modal tunnel that
+terminates TLS in front of it.
 
 The WebSocket is always accepted (`ws.prepare`) before the query string is checked, so a malformed
 request is reported in-band as an error event rather than as an HTTP status.
@@ -50,8 +52,8 @@ All parameters are strings in the URL query. Parsing is in `SessionServer.parse_
 | `text_prompt` | any text | `""` | The role. Wrapped as `<system> ... <system>`, tokenized and fed as the system prompt on a fresh session. Empty means no text prompt. Part of the fingerprint. |
 | `voice_prompt` | a bare file name in the server's voice prompt directory, e.g. `NATF2.pt` | `""` | The voice. `.pt` files are loaded as precomputed embeddings (`load_voice_prompt_embeddings`), anything else as audio (`load_voice_prompt`). Part of the fingerprint (by the name as sent). See note below. |
 | `seed` | an integer | none | Fresh sessions only: if present and not `-1`, all RNGs are seeded with it (`seed_all`). Ignored on restore. A non-integer is `invalid_request`. An empty value means no seed. |
-| `session_id` | 1 to 64 of `A-Z a-z 0-9 - _` | none | Names the session. If present, the session is saved when it ends. Required for `resume=restore`. An empty value means no session ID. |
-| `resume` | `fresh` or `restore` | `fresh` | `restore` loads the saved state instead of running the system prompt. |
+| `session_id` | 1 to 64 of `A-Z a-z 0-9 - _` | none | Names the session. If present, the session is saved when it ends (unless the server runs with `--no-save`). Required for `resume=restore` and `resume=hybrid`. An empty value means no session ID. |
+| `resume` | `fresh`, `restore` or `hybrid` | `fresh` | `restore` loads the saved state instead of running the system prompt. `hybrid` loads it too and, once the ring has wrapped, replaces the pinned prompt with the request's `text_prompt` (Section 7). |
 | `tier` | `gpu`, `cpu` or `disk` | `gpu` | Where this session's state is saved when it ends. |
 | `precision` | `bf16` or `fp8` | `bf16` | How the KV caches are stored in that save: `bf16` exact, `fp8` lossy. See [04-snapshot-and-restore.md](04-snapshot-and-restore.md#6-the-fp8-variant-and-why-it-is-lossy). |
 
@@ -69,7 +71,10 @@ The fingerprint is `sha256(json([voice_prompt, text_prompt, max_pinned_frames]))
 in [`../src/duplexresume/prompt.py`](../src/duplexresume/prompt.py)) and is computed for every
 request. A restore must therefore send the same `text_prompt` and `voice_prompt` as the saved
 session, to a server with the same `--max-pinned-frames`; otherwise it is refused with
-`prompt_mismatch`.
+`prompt_mismatch`. A hybrid reconnect sends a new `text_prompt` by design, so it is checked against
+the voice fingerprint, `sha256(json([voice_prompt, max_pinned_frames]))` (`voice_fingerprint`),
+which every save records in the snapshot's `info`. A snapshot saved without that value never
+matches a hybrid reconnect.
 
 ## 3. Message framing and kinds
 
@@ -134,7 +139,7 @@ are subword fragments rather than words or sentences:
 ```
 
 The token boundaries in this illustration are invented; the words are from a restored transcript
-quoted in the paper (Table IV, Section V-C). The client concatenates the pieces to obtain the
+quoted in the paper (Table IV, Section V-D). The client concatenates the pieces to obtain the
 transcript, and this text stream is what the experiments score
 ([05-experiments.md](05-experiments.md)).
 
@@ -161,6 +166,17 @@ Sent right after the handshake on a successful restore.
 | `frames_seen` | int | LMGen's frame count at save time, system prompt included. |
 | `source` | `"memory"` or `"disk-cold"` | `memory`: found in this process's session store. `disk-cold`: not in the store, rebuilt from disk files written by an earlier server process. |
 | `lock_wait_ms` | float | How long this connection waited for the session lock, usually because the previous session's save was still running. |
+
+On `resume=hybrid` the event carries five more fields, and `restore_ms` is the sum of both
+restores when the splice was applied.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `hybrid_applied` | bool | `true` if the ring had wrapped and the new prefix was spliced in; `false` if the reconnect was a plain restore |
+| `pinned_frames_before` | int | Pinned frames of the saved session (121 in the experiments) |
+| `pinned_frames_after` | int | Pinned frames of the new prompt (158 in the experiments); equal to `pinned_frames_before` when not applied |
+| `ring_dropped` | int | Oldest ring entries discarded per layer to make room for the longer prefix (37 in the experiments) |
+| `hybrid_ms` | float | Prefill of the new prompt plus the splice, including the device sync; 0 when not applied |
 
 ### `error`
 
@@ -196,17 +212,21 @@ The behavior for each combination of parameters is as follows.
 | absent | `fresh` | System prompt | Nothing saved |
 | present | `fresh` | System prompt (a stored entry for the ID is not consulted) | Saved under the ID, replacing any earlier entry |
 | present | `restore` | Saved state written back | Saved again under the ID, replacing the entry it came from |
-| absent | `restore` | `invalid_request` | |
+| present | `hybrid` | Saved state written back; after the wrap, the new prompt's prefix spliced in | Saved again under the ID, with the fingerprint of the new prompt |
+| absent | `restore` or `hybrid` | `invalid_request` | |
+
+A server started with `--no-save` (`save_sessions=False`) never saves, whatever the request; it
+only restores snapshots that another server wrote to its `--snapshot-dir`.
 
 ## 6. Error cases
 
 | Code | When | Checked |
 |---|---|---|
 | `invalid_session_id` | `session_id` present and not 1 to 64 of `A-Za-z0-9-_` | First, before the lock |
-| `invalid_request` | `resume` not `fresh`/`restore`; `tier` not `gpu`/`cpu`/`disk`; `precision` not `bf16`/`fp8`; `resume=restore` without `session_id`; `seed` not an integer; `voice_prompt` not a bare file name or not a file in the voice prompt directory | Before the lock |
-| `session_not_found` | `resume=restore` and the ID is neither in the store (or has expired there) nor on disk with a manifest younger than the TTL | Under the lock |
-| `prompt_mismatch` | `resume=restore` and the request's fingerprint differs from the saved one | Under the lock |
-| `prompt_too_long` | Fresh session whose system prompt needs more frames than `--max-pinned-frames`. PersonaPlex raises a `ValueError` mentioning `--max-pinned-frames` from `PinnedRingKVCache.pin`; the server matches that text. | Under the lock, during prefill |
+| `invalid_request` | `resume` not `fresh`/`restore`/`hybrid`; `tier` not `gpu`/`cpu`/`disk`; `precision` not `bf16`/`fp8`; `resume=restore` or `resume=hybrid` without `session_id`; `seed` not an integer; `voice_prompt` not a bare file name or not a file in the voice prompt directory | Before the lock |
+| `session_not_found` | `resume=restore` or `hybrid` and the ID is neither in the store (or has expired there) nor on disk with a manifest younger than the TTL | Under the lock |
+| `prompt_mismatch` | `resume=restore` and the request's fingerprint differs from the saved one; `resume=hybrid` and the voice fingerprint differs or was not saved | Under the lock |
+| `prompt_too_long` | Fresh session, or a hybrid reconnect after the wrap, whose system prompt needs more frames than `--max-pinned-frames`. PersonaPlex raises a `ValueError` mentioning `--max-pinned-frames` from `PinnedRingKVCache.pin`; the server matches that text. For a hybrid reconnect the stored snapshot is kept, so a later plain restore still succeeds. | Under the lock, during prefill |
 
 All five are sent before the handshake and are followed by a close.
 
@@ -234,7 +254,9 @@ within 300 s), `closed` (closed before the handshake without an error event) and
    connection waits at this point without a handshake.
 4. For a fresh session, the server optionally seeds the RNG, loads the prompts, resets all three
    modules, prefills and pins the system prompt, and resets `mimi` again. For a restore, it looks
-   up the entry, checks the fingerprint and writes the state back.
+   up the entry, checks the fingerprint and writes the state back. For a hybrid reconnect, it
+   checks the voice fingerprint, writes the state back and, if the ring has wrapped, splices in
+   the new prompt's pinned prefix.
 5. The server sends `0x00`, followed by `restored` if this was a restore.
 
 ### Talk
@@ -258,8 +280,8 @@ as follows.
 
 No action by the client is required for the save. The scripted client drains before it closes,
 waiting until no server message has arrived for 0.25 s (at most 5 s), so that the model's reply to
-the last frames is received. In the logged runs the server received every frame sent before the
-boundary, and no samples were dropped at the save (`dropped_samples` was 0 in all 98 saves).
+the last frames is received. In the logged runs no audio samples were dropped at the disconnect
+(paper, Section III-B).
 
 ### Gap
 
@@ -286,6 +308,18 @@ continues from the frame at which it stopped.
 
 A restore does not consume the snapshot. The entry remains unchanged until the restored session
 ends and is saved again.
+
+A hybrid reconnect differs in three respects. It sends `resume=hybrid` and a new `text_prompt`,
+and it is checked against the voice fingerprint. After the restore, if the ring has wrapped, the
+server prefills the new prompt, restores the snapshot again and splices the new pinned prefix into
+it before the handshake, so the handshake arrives about 0.5 s later than for a plain restore. The
+`restored` event reports whether the splice was applied.
+
+A reconnect may also go to a different server. A server that finds the session in neither its
+store nor its own `--snapshot-dir` answers `session_not_found`, so the snapshot must be in a
+directory that both servers read. In the cross-machine experiment that directory is on the Modal
+Volume, the second server runs with `--no-save`, and the client reconnects to it over `wss://`
+through a Modal tunnel ([02-architecture.md](02-architecture.md#experiment-runner-and-modal-app-experimentpy-modal_apppy)).
 
 ## 8. Worked examples
 
@@ -367,7 +401,7 @@ followed by a summary (`build_resume_prompt` in `prompt.py`), a simple form of s
 dialogue memory ([Wang et al., 2023](10-references.md#recsum);
 [MemGPT (Packer et al., 2023)](10-references.md#memgpt)). The facts are taken from the script
 rather than produced by a model, which makes this a best case for text replay (paper, Section
-III-C).
+III-D).
 
 ```
 <role prompt>
@@ -378,6 +412,31 @@ Continue the interview; do not greet again.
 
 If that prompt no longer fits the pinned cap, the server answers `prompt_too_long`.
 
+### Hybrid reconnect
+
+The `hybrid-gpu` mode reconnects to the saved session with `resume=hybrid` and a `text_prompt`
+built by `build_hybrid_prompt`: the role followed by the facts, without the list of questions and
+without "do not greet again", because the restored dialogue state already holds them. The summary
+contains every fact stated up to the boundary, not only those that have left the window, and it is
+taken from the script, as for text replay.
+
+```
+GET /api/chat?text_prompt=<role prompt>%0AWhat%20the%20candidate%20told%20you%3A%20<facts>
+             &voice_prompt=NATF2.pt&seed=1&session_id=hybrid-gpu-200-s1&resume=hybrid&tier=gpu&precision=bf16
+```
+
+```
+server -> client  00
+server -> client  03 {"type": "restored", "restore_ms": <float>, "snapshot_bytes": <int>,
+                      "tier": "gpu", "fp8": false, "frames_seen": <int>,
+                      "source": "memory", "lock_wait_ms": <float>,
+                      "hybrid_applied": true, "pinned_frames_before": 121,
+                      "pinned_frames_after": 158, "ring_dropped": 37, "hybrid_ms": <float>}
+```
+
+The pinned frame counts are those recorded in every wrapped run of the hybrid experiment
+([`../results-summary/hybrid/runs.jsonl`](../results-summary/hybrid/runs.jsonl)).
+
 ## 9. Differences from PersonaPlex's server
 
 The server's docstring describes it as based on `handle_chat` in PersonaPlex's `moshi/server.py`
@@ -386,7 +445,9 @@ receive/model/send loops." duplexresume adds the following:
 
 - query parameters `session_id`, `resume`, `tier` (and `precision` in the code);
 - message kind `0x03` with the `restored` and `error` events;
-- saving the state on disconnect and restoring it on `resume=restore`;
+- saving the state on disconnect and restoring it on `resume=restore`, or restoring it and
+  splicing a new pinned prompt into it on `resume=hybrid`;
+- a standby mode that never saves (`--no-save`);
 - the JSONL metrics log.
 
 Because kinds `0x00` to `0x02` are unchanged, a client written for PersonaPlex's server can
