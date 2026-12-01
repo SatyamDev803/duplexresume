@@ -18,7 +18,7 @@ keywords:
   - model serving
 preferred-citation:
   type: generic
-  title: "Resuming Full-Duplex Spoken Dialogue After a Dropped Connection: Exact State Restore, Text Replay, and a Hybrid"
+  title: "Resuming a Full-Duplex Speech Language Model After a Dropped Connection: Exact KV-Cache Restore, Text Replay, and a Hybrid"
   authors:
     - family-names: Sharma
       given-names: Satyam
