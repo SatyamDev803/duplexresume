@@ -1,0 +1,15 @@
+# Five more seeds at the two late age-sweep points, where restore and text replay part ways
+# (206.5 s: within noise; 238.5 s: text replay 0.52 vs restore 0.08 at 5 seeds). Same script,
+# probe and settings as age_sweep.yaml; seeds 6 to 10 so the runs add to the first five.
+# fresh is left out: it recalled nothing at every point.
+# 2 points x 3 modes x 5 seeds = 30 runs, about 2.3 A100 hours at pace 1.
+name: age_sweep_late
+script: ../results/audio/interview_v1.timed.yaml
+max_pinned_frames: 512
+seeds: [6, 7, 8, 9, 10]
+disconnect_at_s: [200, 240]
+gap_s: 5
+modes: [none, text, restore-gpu]
+probe: true
+# Modal A100 40GB GPU price, ~$2.10/h (Nov 2026 pricing page; check before reporting).
+gpu_usd_per_s: 0.000583
